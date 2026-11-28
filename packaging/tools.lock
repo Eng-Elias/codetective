@@ -1,0 +1,5 @@
+# Pinned external scanner versions. CI, release binaries, and the
+# container image all install from this file.
+opengrep  TBD
+trivy     TBD
+zizmor    TBD

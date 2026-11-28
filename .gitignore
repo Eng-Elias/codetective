@@ -201,3 +201,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local-only rebuild planning docs & research (not for repo)
+rebuild_docs/
+
+# Go build artifacts
+bin/
+dist/
+vendor/
+*.test
+coverage.out
+
+# Codetective runtime
+.codetective/
