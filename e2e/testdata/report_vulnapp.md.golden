@@ -1,0 +1,40 @@
+## 🔍 Scan Report
+
+**Target:** `vulnapp` · **Scope:** full · **Findings:** 11
+
+| Category | Critical | High | Medium | Low |
+|---|---|---|---|---|
+| Security | 0 | 7 | 1 | 0 |
+| Performance | 0 | 0 | 3 | 0 |
+
+<details open>
+<summary><b>🔒 Security (8)</b></summary>
+
+- **HIGH** `app.js:1` — hardcoded credential in source — move to env/secret store
+  <sub>rules: `opengrep:javascript.security.hardcoded-api-key` · tools: opengrep · snippet: `const apiKey = "sk-live-abcdef1234567890";`</sub>
+- **HIGH** `app.js:5` — eval() executes arbitrary code — use JSON.parse or explicit dispatch instead
+  <sub>rules: `opengrep:javascript.security.eval` · tools: opengrep · snippet: `return eval(code);`</sub>
+- **HIGH** `app.py:6` — hardcoded credential in source — move to env/secret store
+  <sub>rules: `opengrep:python.security.hardcoded-password` · tools: opengrep · snippet: `password = "hunter2supersecret"`</sub>
+- **HIGH** `app.py:11` — subprocess invoked with shell=True — command injection risk if any part is user-controlled
+  <sub>rules: `opengrep:python.security.subprocess-shell-true` · tools: opengrep · snippet: `return subprocess.run(cmd, shell=True, capture_output=True)`</sub>
+- **HIGH** `app.py:16` — pickle.load/loads on untrusted data allows arbitrary code execution
+  <sub>rules: `opengrep:python.security.pickle-deserialize` · tools: opengrep · snippet: `return pickle.loads(blob)`</sub>
+- **HIGH** `main.go:8` — hardcoded credential in source — move to env/secret store
+  <sub>rules: `opengrep:go.security.hardcoded-password` · tools: opengrep · snippet: `var token = "ghp_hardcoded123456"`</sub>
+- **HIGH** `main.go:12` — exec.Command with sh -c — command injection risk if any part is user-controlled
+  <sub>rules: `opengrep:go.security.exec-sh-c` · tools: opengrep · snippet: `cmd := exec.Command("sh", "-c", userInput)`</sub>
+- **MEDIUM** `app.js:10` — innerHTML assignment with dynamic data — XSS risk, prefer textContent or sanitization
+  <sub>rules: `opengrep:javascript.security.innerhtml-assign` · tools: opengrep · snippet: `el.innerHTML = userHtml;`</sub>
+</details>
+
+<details open>
+<summary><b>⚡ Performance (3)</b></summary>
+
+- **MEDIUM** `app.js:15` — JSON.parse(JSON.stringify()) deep clone is slow — use structuredClone()
+  <sub>rules: `opengrep:javascript.performance.json-deep-clone` · tools: opengrep · snippet: `return JSON.parse(JSON.stringify(state));`</sub>
+- **MEDIUM** `app.py:22` — DataFrame.iterrows is slow — prefer vectorized ops or .itertuples()
+  <sub>rules: `opengrep:python.performance.pandas-iterrows` · tools: opengrep · snippet: `for _, row in df.iterrows():`</sub>
+- **MEDIUM** `main.go:18` — database query inside a loop — N+1 pattern; batch or join instead
+  <sub>rules: `opengrep:go.performance.query-in-loop` · tools: opengrep · snippet: `for _, id := range userIDs { 		rows, _ := db.Query("SELECT * FROM orders WHERE user_id = ?", id) 		rows.Close() 	}`</sub>
+</details>

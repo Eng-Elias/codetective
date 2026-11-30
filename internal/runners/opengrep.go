@@ -74,11 +74,13 @@ func (r *opengrepRunner) Run(ctx context.Context, opts RunOpts) (string, error) 
 		bin = r.res.binPath
 	}
 
-	if opts.RulesDir == "" {
-		return "", fmt.Errorf("opengrep: RulesDir required — never run with registry configs")
+	if len(opts.RulesDirs) == 0 {
+		return "", fmt.Errorf("opengrep: RulesDirs required — never run with registry configs")
 	}
-	if _, err := os.Stat(opts.RulesDir); err != nil {
-		return "", fmt.Errorf("opengrep: rules dir %s: %w", opts.RulesDir, err)
+	for _, dir := range opts.RulesDirs {
+		if _, err := os.Stat(dir); err != nil {
+			return "", fmt.Errorf("opengrep: rules dir %s: %w", dir, err)
+		}
 	}
 
 	outDir := opts.OutDir
@@ -104,12 +106,12 @@ func (r *opengrepRunner) Run(ctx context.Context, opts RunOpts) (string, error) 
 	if len(targets) == 0 {
 		targets = []string{opts.RepoRoot}
 	}
-	args := []string{
-		"scan",
-		"--config", opts.RulesDir, // ONLY our rules dir — never --config=auto / registry
-		"--sarif-output", sarifPath,
-		"--quiet",
+	args := []string{"scan"}
+	for _, dir := range opts.RulesDirs {
+		// ONLY our rules dirs — never --config=auto / registry
+		args = append(args, "--config", dir)
 	}
+	args = append(args, "--sarif-output", sarifPath, "--quiet")
 	args = append(args, opts.ExtraArgs...)
 	args = append(args, targets...)
 

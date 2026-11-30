@@ -22,6 +22,16 @@ type Config struct {
 	Paths     Paths      `yaml:"paths"`
 	Report    Report     `yaml:"report"`
 	Diff      Diff       `yaml:"diff"`
+	LLM       LLM        `yaml:"llm"`
+}
+
+// LLM configures the AI layer (v0.4+) — written by 'codetective init',
+// unused by the deterministic v0.2 scan path.
+type LLM struct {
+	Provider  string `yaml:"provider"`   // openai-compatible | anthropic-compatible | ollama | ""
+	BaseURL   string `yaml:"base_url"`   // custom endpoint for *-compatible providers
+	Model     string `yaml:"model"`      // e.g. gpt-5-mini, claude-sonnet-4-5, qwen3-coder
+	APIKeyEnv string `yaml:"api_key_env"` // env var holding the key — never the key itself
 }
 
 type Scanners struct {

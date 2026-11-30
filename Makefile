@@ -4,6 +4,7 @@ BIN := bin/codetective
 
 build:
 	go build -o $(BIN) ./cmd/codetective
+	cp -r rules bin/rules 2>/dev/null || true
 
 test:
 	go test ./...

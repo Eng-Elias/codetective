@@ -28,7 +28,7 @@ var ErrUnavailable = fmt.Errorf("scanner binary unavailable")
 // RunOpts carries per-scan inputs.
 type RunOpts struct {
 	RepoRoot     string
-	RulesDir     string   // opengrep rules dir (our own ruleset, never registry)
+	RulesDirs    []string // opengrep rules dirs (our own ruleset + repo-local, never registry)
 	ChangedFiles []string // diff-scope hint (opengrep targets); nil = full repo
 	ExtraArgs    []string
 	ScannerArgs  map[string]string // per-scanner extra args from config

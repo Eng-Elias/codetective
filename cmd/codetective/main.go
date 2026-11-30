@@ -14,6 +14,7 @@ import (
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
+	"github.com/Eng-Elias/codetective/internal/report"
 	"github.com/Eng-Elias/codetective/internal/runners"
 )
 
@@ -91,12 +92,9 @@ func scanCmd() *cobra.Command {
 				return fmt.Errorf("no scanners enabled")
 			}
 
-			rulesDir, err := findRulesDir(repoRoot)
+			rulesDirs, err := findRulesDirs(repoRoot)
 			if err != nil {
 				return err
-			}
-			if abs, err := filepath.Abs(rulesDir); err == nil {
-				rulesDir = abs
 			}
 
 			// diff scoping: --base triggers it unless --full-scan
@@ -126,7 +124,7 @@ func scanCmd() *cobra.Command {
 			}
 			outcomes := runners.RunAll(context.Background(), sel, runners.RunOpts{
 				RepoRoot:     repoRoot,
-				RulesDir:     rulesDir,
+				RulesDirs:    rulesDirs,
 				TimeoutSec:   cfg.Scanners.TimeoutSec,
 				ChangedFiles: changedFiles,
 				ScannerArgs:  cfg.Scanners.Args,
@@ -166,7 +164,11 @@ func scanCmd() *cobra.Command {
 				}
 			}
 
-			if err := writeOutput(merged, cfg); err != nil {
+			scope := "full"
+			if diffMap != nil {
+				scope = "added"
+			}
+			if err := writeOutput(merged, cfg, scope, base, head, repoRoot); err != nil {
 				return err
 			}
 
@@ -190,7 +192,7 @@ func scanCmd() *cobra.Command {
 	return cmd
 }
 
-func writeOutput(merged []model.Finding, cfg *config.Config) error {
+func writeOutput(merged []model.Finding, cfg *config.Config, scope, base string, head string, repoRoot string) error {
 	format := cfg.Report.Format
 	if format == "" {
 		format = "markdown"
@@ -207,8 +209,16 @@ func writeOutput(merged []model.Finding, cfg *config.Config) error {
 	switch format {
 	case "json":
 		return printJSON(out, merged)
+	case "sarif":
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report.SARIFDocument(merged, version))
 	default:
-		printFindingsTable(out, merged)
+		target := filepath.Base(repoRoot)
+		if base != "" {
+			target = base + "…" + head
+		}
+		fmt.Fprint(out, report.Markdown(merged, report.Meta{Target: target, Scope: scope}))
 		return nil
 	}
 }
@@ -264,10 +274,17 @@ func initCmd() *cobra.Command {
 			if _, err := os.Stat(path); err == nil {
 				return fmt.Errorf("%s already exists — refusing to overwrite", path)
 			}
-			if err := os.WriteFile(path, []byte(config.Starter), 0o644); err != nil {
+			content := config.Starter
+			if isInteractive() {
+				content = renderConfig(runWizard(os.Stdin, os.Stdout))
+			} else {
+				fmt.Println("non-interactive stdin — writing annotated defaults")
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 				return err
 			}
 			fmt.Println("wrote", path)
+			fmt.Println("next: codetective scan")
 			return nil
 		},
 	}
@@ -283,57 +300,32 @@ func versionCmd() *cobra.Command {
 	}
 }
 
-// findRulesDir locates our ruleset: repo-local rules/ first, then next
-// to the executable (release packaging).
-func findRulesDir(repoRoot string) (string, error) {
-	candidates := []string{filepath.Join(repoRoot, "rules"), "rules"}
+// findRulesDirs collects ruleset dirs in precedence order:
+// repo-local rules/ (user custom rules), next to the executable
+// (release packaging), then cwd (dev convenience). Multiple dirs are
+// additive — opengrep accepts repeated --config flags.
+func findRulesDirs(repoRoot string) ([]string, error) {
+	candidates := []string{filepath.Join(repoRoot, "rules")}
 	if exe, err := os.Executable(); err == nil {
 		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "rules"))
 	}
+	candidates = append(candidates, "rules")
+	seen := map[string]bool{}
+	var found []string
 	for _, c := range candidates {
+		abs, err := filepath.Abs(c)
+		if err != nil || seen[abs] {
+			continue
+		}
 		if st, err := os.Stat(c); err == nil && st.IsDir() {
-			return c, nil
+			seen[abs] = true
+			found = append(found, abs)
 		}
 	}
-	return "", fmt.Errorf("ruleset dir not found (looked in: %v)", candidates)
-}
-
-func printFindingsTable(out *os.File, findings []model.Finding) {
-	// summary counts by category x severity — always printed
-	counts := map[model.Category]map[model.Severity]int{}
-	for _, f := range findings {
-		if counts[f.Category] == nil {
-			counts[f.Category] = map[model.Severity]int{}
-		}
-		counts[f.Category][f.Severity]++
+	if len(found) == 0 {
+		return nil, fmt.Errorf("ruleset dir not found (looked in: %v)", candidates)
 	}
-	if len(findings) > 0 {
-		fmt.Fprintf(out, "%-13s %8s %5s %7s %4s\n", "CATEGORY", "CRITICAL", "HIGH", "MEDIUM", "LOW")
-		for _, cat := range []model.Category{model.CategorySecurity, model.CategorySecrets, model.CategoryDeps, model.CategoryIaC, model.CategoryCI, model.CategoryPerformance, model.CategoryQuality} {
-			c, ok := counts[cat]
-			if !ok {
-				continue
-			}
-			fmt.Fprintf(out, "%-13s %8d %5d %7d %4d\n", cat,
-				c[model.SeverityCritical], c[model.SeverityHigh], c[model.SeverityMedium], c[model.SeverityLow])
-		}
-		fmt.Fprintln(out)
-	}
-
-	if len(findings) == 0 {
-		fmt.Fprintln(out, "no findings")
-		return
-	}
-	fmt.Fprintf(out, "%-9s %-45s %s\n", "SEVERITY", "RULE", "LOCATION")
-	for _, f := range findings {
-		loc := fmt.Sprintf("%s:%d", f.Path, f.Line)
-		rule := strings.Join(f.RuleIDs, ",")
-		if len(rule) > 45 {
-			rule = rule[:42] + "..."
-		}
-		fmt.Fprintf(out, "%-9s %-45s %s\n", f.Severity, rule, loc)
-	}
-	fmt.Fprintf(out, "\n%d findings\n", len(findings))
+	return found, nil
 }
 
 func printJSON(out *os.File, findings []model.Finding) error {
