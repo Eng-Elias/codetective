@@ -2,6 +2,7 @@ package runners
 
 import (
 	"context"
+	"strings"
 
 	"golang.org/x/sync/errgroup"
 
@@ -46,9 +47,13 @@ func runOne(ctx context.Context, r Runner, opts RunOpts, repoRoot string) Outcom
 		oc.Skip = "n/a: " + reason
 		return oc
 	}
-	// per-runner scratch dir so SARIF files don't collide
+	// per-runner scratch dir so SARIF files don't collide; apply
+	// per-scanner extra args from config
 	sub := opts
 	sub.OutDir = ""
+	if extra, ok := opts.ScannerArgs[r.Name()]; ok && extra != "" {
+		sub.ExtraArgs = append(sub.ExtraArgs, strings.Fields(extra)...)
+	}
 	sarifPath, err := r.Run(ctx, sub)
 	if err != nil {
 		if err == ErrUnavailable || isWrapped(err, ErrUnavailable) {

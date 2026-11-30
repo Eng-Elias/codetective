@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,29 +12,50 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Eng-Elias/codetective/internal/config"
+	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
 	"github.com/Eng-Elias/codetective/internal/runners"
 )
 
 var version = "dev"
 
+// exitError carries a process exit code through cobra's error path.
+type exitError struct {
+	code int
+	msg  string
+}
+
+func (e *exitError) Error() string { return e.msg }
+
 func main() {
-	if err := rootCmd().Execute(); err != nil {
-		os.Exit(2)
+	err := rootCmd().Execute()
+	if err == nil {
+		return
 	}
+	var ee *exitError
+	if errors.As(err, &ee) {
+		if ee.msg != "" {
+			fmt.Fprintln(os.Stderr, ee.msg)
+		}
+		os.Exit(ee.code)
+	}
+	fmt.Fprintln(os.Stderr, "error:", err)
+	os.Exit(2)
 }
 
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "codetective",
-		Short: "Open-source AI code review — scanners + agents, one report",
+		Use:           "codetective",
+		Short:         "Open-source AI code review — scanners + agents, one report",
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
 	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd())
 	return root
 }
 
 func scanCmd() *cobra.Command {
-	var base, head, format, scannerSel string
+	var base, head, format, scannerSel, failOn string
 	var fullScan, verbose bool
 	cmd := &cobra.Command{
 		Use:   "scan [path]",
@@ -44,23 +66,29 @@ func scanCmd() *cobra.Command {
 			if len(args) == 1 {
 				repoRoot = args[0]
 			}
-			_ = base
-			_ = head
-			_ = fullScan // diff scoping lands in round 5
-
 			absRoot, err := filepath.Abs(repoRoot)
 			if err != nil {
 				return err
 			}
 			repoRoot = absRoot
 
+			// config precedence: flag > env > file > default
 			cfg, err := config.Load(repoRoot)
 			if err != nil {
 				return fmt.Errorf("config: %w", err)
 			}
+			cfg.ApplyEnv()
+			cfg.ApplyFlags(format, failOn)
+			if err := cfg.ValidateFailOn(); err != nil {
+				return err
+			}
+
 			sel, err := runners.Select(scannerSel, cfg.DisabledSet())
 			if err != nil {
 				return err
+			}
+			if len(sel) == 0 {
+				return fmt.Errorf("no scanners enabled")
 			}
 
 			rulesDir, err := findRulesDir(repoRoot)
@@ -71,6 +99,24 @@ func scanCmd() *cobra.Command {
 				rulesDir = abs
 			}
 
+			// diff scoping: --base triggers it unless --full-scan
+			var diffMap diff.Map
+			var changedFiles []string
+			if base != "" && !fullScan {
+				diffMap, err = diff.ChangedLines(repoRoot, base, head)
+				if err != nil {
+					return err // infra error — exit 2
+				}
+				changedFiles = diffMap.Files()
+				if len(changedFiles) == 0 {
+					fmt.Println("no changes in diff — nothing to scan")
+					return nil
+				}
+				if verbose {
+					fmt.Fprintf(os.Stderr, "▸ diff scope: %d file(s) changed\n", len(changedFiles))
+				}
+			}
+
 			names := make([]string, 0, len(sel))
 			for _, r := range sel {
 				names = append(names, r.Name())
@@ -79,9 +125,11 @@ func scanCmd() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "▸ running %d scanner(s) in parallel: %s\n", len(sel), strings.Join(names, ", "))
 			}
 			outcomes := runners.RunAll(context.Background(), sel, runners.RunOpts{
-				RepoRoot:   repoRoot,
-				RulesDir:   rulesDir,
-				TimeoutSec: cfg.Scanners.TimeoutSec,
+				RepoRoot:     repoRoot,
+				RulesDir:     rulesDir,
+				TimeoutSec:   cfg.Scanners.TimeoutSec,
+				ChangedFiles: changedFiles,
+				ScannerArgs:  cfg.Scanners.Args,
 			}, repoRoot)
 
 			findings, warnings, ranOK, failed := runners.Summarize(outcomes)
@@ -100,33 +148,69 @@ func scanCmd() *cobra.Command {
 					}
 				}
 			}
-			// all-fail = infra error, exit 2 (cobra error path)
+			// all-fail = infra error, exit 2 — partial results are fine
 			if ranOK == 0 && failed > 0 {
 				return fmt.Errorf("all scanners failed")
 			}
 
 			merged := model.Dedupe(findings)
-			if verbose && len(merged) != len(findings) {
-				fmt.Fprintf(os.Stderr, "  dedup: %d raw → %d merged\n", len(findings), len(merged))
+			merged = cfg.FilterPaths(merged)
+
+			// diff filter: keep only findings inside the diff
+			if diffMap != nil {
+				before := len(merged)
+				merged = diff.FilterFindings(merged, diffMap, cfg.Diff.ContextLines)
+				if verbose {
+					fmt.Fprintf(os.Stderr, "▸ diff filter: %d → %d findings (context_lines=%d)\n",
+						before, len(merged), cfg.Diff.ContextLines)
+				}
 			}
 
-			switch format {
-			case "json":
-				return printJSON(merged)
-			default:
-				printFindingsTable(merged)
+			if err := writeOutput(merged, cfg); err != nil {
+				return err
 			}
-			// exit codes land in round 5; always 0 for now
+
+			// exit codes: 0 clean/below threshold, 1 findings >= fail_on
+			if cfg.ShouldFail(merged) {
+				return &exitError{
+					code: 1,
+					msg:  fmt.Sprintf("codetective: %d finding(s) at or above fail_on=%s", len(merged), cfg.Thresholds.FailOn),
+				}
+			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&base, "base", "", "base ref for diff scoping")
 	cmd.Flags().StringVar(&head, "head", "HEAD", "head ref for diff scoping")
 	cmd.Flags().BoolVar(&fullScan, "full-scan", false, "ignore diff scoping")
-	cmd.Flags().StringVar(&format, "format", "markdown", "output: markdown|json|sarif")
+	cmd.Flags().StringVar(&format, "format", "", "output: markdown|json|sarif (default: config or markdown)")
+	cmd.Flags().StringVar(&failOn, "fail-on", "", "severity threshold for exit 1 (default: config or high)")
 	cmd.Flags().StringVar(&scannerSel, "scanners", "", "comma-separated scanner selection (default: all enabled)")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "show scanner details (stderr, per-runner timing)")
 	return cmd
+}
+
+func writeOutput(merged []model.Finding, cfg *config.Config) error {
+	format := cfg.Report.Format
+	if format == "" {
+		format = "markdown"
+	}
+	var out *os.File = os.Stdout
+	if cfg.Report.Output != "" {
+		f, err := os.Create(cfg.Report.Output)
+		if err != nil {
+			return fmt.Errorf("report output: %w", err)
+		}
+		defer f.Close()
+		out = f
+	}
+	switch format {
+	case "json":
+		return printJSON(out, merged)
+	default:
+		printFindingsTable(out, merged)
+		return nil
+	}
 }
 
 func scannersCmd() *cobra.Command {
@@ -168,11 +252,22 @@ func scannersCmd() *cobra.Command {
 
 func initCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "init",
+		Use:   "init [path]",
 		Short: "Write a starter codetective.yaml",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// TODO(v0.2 r5): write annotated starter config / TUI wizard
-			fmt.Fprintln(os.Stderr, "init not implemented yet (v0.2 scaffold)")
+			dir := "."
+			if len(args) == 1 {
+				dir = args[0]
+			}
+			path := filepath.Join(dir, config.FileName)
+			if _, err := os.Stat(path); err == nil {
+				return fmt.Errorf("%s already exists — refusing to overwrite", path)
+			}
+			if err := os.WriteFile(path, []byte(config.Starter), 0o644); err != nil {
+				return err
+			}
+			fmt.Println("wrote", path)
 			return nil
 		},
 	}
@@ -191,14 +286,10 @@ func versionCmd() *cobra.Command {
 // findRulesDir locates our ruleset: repo-local rules/ first, then next
 // to the executable (release packaging).
 func findRulesDir(repoRoot string) (string, error) {
-	candidates := []string{"rules"}
+	candidates := []string{filepath.Join(repoRoot, "rules"), "rules"}
 	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates,
-			filepath.Join(filepath.Dir(exe), "rules"),
-		)
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "rules"))
 	}
-	// repoRoot itself may hold rules/ when scanning a foreign repo in dev
-	candidates = append([]string{filepath.Join(repoRoot, "rules")}, candidates...)
 	for _, c := range candidates {
 		if st, err := os.Stat(c); err == nil && st.IsDir() {
 			return c, nil
@@ -207,7 +298,7 @@ func findRulesDir(repoRoot string) (string, error) {
 	return "", fmt.Errorf("ruleset dir not found (looked in: %v)", candidates)
 }
 
-func printFindingsTable(findings []model.Finding) {
+func printFindingsTable(out *os.File, findings []model.Finding) {
 	// summary counts by category x severity — always printed
 	counts := map[model.Category]map[model.Severity]int{}
 	for _, f := range findings {
@@ -217,39 +308,39 @@ func printFindingsTable(findings []model.Finding) {
 		counts[f.Category][f.Severity]++
 	}
 	if len(findings) > 0 {
-		fmt.Printf("%-13s %8s %5s %7s %4s\n", "CATEGORY", "CRITICAL", "HIGH", "MEDIUM", "LOW")
+		fmt.Fprintf(out, "%-13s %8s %5s %7s %4s\n", "CATEGORY", "CRITICAL", "HIGH", "MEDIUM", "LOW")
 		for _, cat := range []model.Category{model.CategorySecurity, model.CategorySecrets, model.CategoryDeps, model.CategoryIaC, model.CategoryCI, model.CategoryPerformance, model.CategoryQuality} {
 			c, ok := counts[cat]
 			if !ok {
 				continue
 			}
-			fmt.Printf("%-13s %8d %5d %7d %4d\n", cat,
+			fmt.Fprintf(out, "%-13s %8d %5d %7d %4d\n", cat,
 				c[model.SeverityCritical], c[model.SeverityHigh], c[model.SeverityMedium], c[model.SeverityLow])
 		}
-		fmt.Println()
+		fmt.Fprintln(out)
 	}
 
 	if len(findings) == 0 {
-		fmt.Println("no findings")
+		fmt.Fprintln(out, "no findings")
 		return
 	}
-	fmt.Printf("%-9s %-45s %s\n", "SEVERITY", "RULE", "LOCATION")
+	fmt.Fprintf(out, "%-9s %-45s %s\n", "SEVERITY", "RULE", "LOCATION")
 	for _, f := range findings {
 		loc := fmt.Sprintf("%s:%d", f.Path, f.Line)
 		rule := strings.Join(f.RuleIDs, ",")
 		if len(rule) > 45 {
 			rule = rule[:42] + "..."
 		}
-		fmt.Printf("%-9s %-45s %s\n", f.Severity, rule, loc)
+		fmt.Fprintf(out, "%-9s %-45s %s\n", f.Severity, rule, loc)
 	}
-	fmt.Printf("\n%d findings\n", len(findings))
+	fmt.Fprintf(out, "\n%d findings\n", len(findings))
 }
 
-func printJSON(findings []model.Finding) error {
+func printJSON(out *os.File, findings []model.Finding) error {
 	if findings == nil {
 		findings = []model.Finding{}
 	}
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
 	return enc.Encode(findings)
 }

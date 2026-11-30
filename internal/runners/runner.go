@@ -31,7 +31,8 @@ type RunOpts struct {
 	RulesDir     string   // opengrep rules dir (our own ruleset, never registry)
 	ChangedFiles []string // diff-scope hint (opengrep targets); nil = full repo
 	ExtraArgs    []string
-	OutDir       string // scratch dir for SARIF output files
+	ScannerArgs  map[string]string // per-scanner extra args from config
+	OutDir       string            // scratch dir for SARIF output files
 	TimeoutSec   int
 }
 
