@@ -1,0 +1,11 @@
+rules:
+  - id: python.security.pickle-deserialize
+    languages: [python]
+    severity: ERROR
+    message: pickle.load/loads on untrusted data allows arbitrary code execution
+    metadata:
+      category: security
+    patterns:
+      - pattern-either:
+          - pattern: pickle.loads(...)
+          - pattern: pickle.load(...)

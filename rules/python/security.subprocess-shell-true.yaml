@@ -1,0 +1,9 @@
+rules:
+  - id: python.security.subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess invoked with shell=True — command injection risk if any part is user-controlled
+    metadata:
+      category: security
+    patterns:
+      - pattern: subprocess.$F(..., shell=True, ...)

@@ -2,6 +2,8 @@
 // AI agents emit. SARIF is the transport bus; Finding is the domain type.
 package model
 
+import "strings"
+
 // Finding is a single normalized code-review finding.
 type Finding struct {
 	Fingerprint string   `json:"fingerprint"` // fpv1: hash(relpath, line, namespaced rule)
@@ -35,3 +37,21 @@ const (
 	CategoryQuality     Category = "quality"
 	CategoryPerformance Category = "performance"
 )
+
+// CategoryForRule infers a category from rule metadata baked into our
+// rule IDs/paths (rules/<lang>/<category>.<name>). Scanner-specific
+// refinement lands in round 4.
+func CategoryForRule(ruleID string) Category {
+	switch {
+	case strings.Contains(ruleID, "security"):
+		return CategorySecurity
+	case strings.Contains(ruleID, "performance"):
+		return CategoryPerformance
+	case strings.Contains(ruleID, "secrets"):
+		return CategorySecrets
+	case strings.Contains(ruleID, "correctness"):
+		return CategoryQuality
+	default:
+		return CategoryQuality
+	}
+}
