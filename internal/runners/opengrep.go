@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,129 +18,22 @@ const OpengrepPinnedVersion = "v2.1.0"
 func init() { register(NewOpengrep()) }
 
 type opengrepRunner struct {
-	binPath string
-	version string
+	res *binResolver
 }
 
 func NewOpengrep() Runner {
-	return &opengrepRunner{}
-}
-
-func (r *opengrepRunner) Name() string { return "opengrep" }
-func (r *opengrepRunner) Version() string {
-	r.resolve()
-	return r.version
-}
-
-// Detect: opengrep applies to every repo — it is the primary rule engine.
-func (r *opengrepRunner) Detect(repoRoot string) (bool, string) {
-	return true, "primary rule engine"
-}
-
-// resolve locates the opengrep binary:
-// PATH → bundled next to our executable → downloaded cache (~/.cache/codetective/bin).
-// Download happens lazily in Run, not here, so list/inspect stays offline.
-func (r *opengrepRunner) resolve() string {
-	if r.binPath != "" {
-		return r.binPath
-	}
-	// 1. PATH
-	if p, err := exec.LookPath("opengrep"); err == nil {
-		return r.setBin(p)
-	}
-	// 2. bundled next to the codetective binary (release packaging)
-	if exe, err := os.Executable(); err == nil {
-		for _, p := range []string{
-			filepath.Join(filepath.Dir(exe), "opengrep"),
-			filepath.Join(filepath.Dir(exe), "bin", "opengrep"),
-		} {
-			if isExecutable(p) {
-				return r.setBin(p)
+	return &opengrepRunner{res: newBinResolver(ToolDesc{
+		Name:          "opengrep",
+		PinnedVersion: OpengrepPinnedVersion,
+		URL: func() string {
+			asset := opengrepAsset()
+			if asset == "" {
+				return ""
 			}
-		}
-	}
-	// 3. previously downloaded cache
-	if p := cachedBin(); isExecutable(p) {
-		return r.setBin(p)
-	}
-	// 4. dev convenience: repo-local .codetective/bin (gitignored)
-	if wd, err := os.Getwd(); err == nil {
-		p := filepath.Join(wd, ".codetective", "bin", "opengrep")
-		if isExecutable(p) {
-			return r.setBin(p)
-		}
-	}
-	return ""
-}
-
-func (r *opengrepRunner) setBin(p string) string {
-	r.binPath = p
-	out, err := exec.Command(p, "--version").Output()
-	if err == nil {
-		r.version = strings.TrimSpace(string(out))
-	}
-	return p
-}
-
-func isExecutable(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
-}
-
-func cachedBin() string {
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(cache, "codetective", "bin", "opengrep")
-}
-
-// Download fetches the pinned opengrep binary into the user cache.
-// We ship it unmodified (LGPL): attribution lives in packaging/NOTICES.
-func (r *opengrepRunner) Download(ctx context.Context) error {
-	if p := r.resolve(); p != "" {
-		return nil
-	}
-	asset := opengrepAsset()
-	if asset == "" {
-		return fmt.Errorf("opengrep: no prebuilt binary for %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-	url := fmt.Sprintf("https://github.com/opengrep/opengrep/releases/download/%s/%s", OpengrepPinnedVersion, asset)
-	dest := cachedBin()
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("opengrep download: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("opengrep download: HTTP %d from %s", resp.StatusCode, url)
-	}
-	tmp := dest + ".tmp"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	f.Close()
-	if err := os.Chmod(tmp, 0o755); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, dest); err != nil {
-		return err
-	}
-	r.setBin(dest)
-	return nil
+			return fmt.Sprintf("https://github.com/opengrep/opengrep/releases/download/%s/%s", OpengrepPinnedVersion, asset)
+		},
+		VersionArgs: []string{"--version"},
+	})}
 }
 
 func opengrepAsset() string {
@@ -166,14 +57,21 @@ func opengrepAsset() string {
 	return ""
 }
 
+func (r *opengrepRunner) Name() string    { return "opengrep" }
+func (r *opengrepRunner) Version() string { r.res.path(); return r.res.version }
+
+// Detect: opengrep applies to every repo — it is the primary rule engine.
+func (r *opengrepRunner) Detect(repoRoot string) (bool, string) {
+	return true, "primary rule engine"
+}
+
 func (r *opengrepRunner) Run(ctx context.Context, opts RunOpts) (string, error) {
-	bin := r.resolve()
+	bin := r.res.path()
 	if bin == "" {
-		// lazy download of the pinned release
-		if err := r.Download(ctx); err != nil {
+		if err := r.res.download(ctx); err != nil {
 			return "", fmt.Errorf("%w: opengrep not found on PATH, not bundled, download failed: %v", ErrUnavailable, err)
 		}
-		bin = r.binPath
+		bin = r.res.binPath
 	}
 
 	if opts.RulesDir == "" {

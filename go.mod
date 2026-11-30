@@ -1,9 +1,10 @@
 module github.com/Eng-Elias/codetective
 
-go 1.22.2
+go 1.26.0
 
 require (
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/sync v0.25.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 

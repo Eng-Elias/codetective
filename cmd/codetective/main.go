@@ -3,17 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/model"
 	"github.com/Eng-Elias/codetective/internal/runners"
-	"github.com/Eng-Elias/codetective/internal/sarif"
 )
 
 var version = "dev"
@@ -35,7 +34,7 @@ func rootCmd() *cobra.Command {
 
 func scanCmd() *cobra.Command {
 	var base, head, format, scannerSel string
-	var fullScan bool
+	var fullScan, verbose bool
 	cmd := &cobra.Command{
 		Use:   "scan [path]",
 		Short: "Scan a repo: scanners -> normalize -> dedup -> report",
@@ -72,37 +71,38 @@ func scanCmd() *cobra.Command {
 				rulesDir = abs
 			}
 
-			var findings []model.Finding
-			var skipped []string
+			names := make([]string, 0, len(sel))
 			for _, r := range sel {
-				ok, reason := r.Detect(repoRoot)
-				if !ok {
-					skipped = append(skipped, fmt.Sprintf("%s (n/a: %s)", r.Name(), reason))
-					continue
-				}
-				fmt.Fprintf(os.Stderr, "▸ %s scanning...\n", r.Name())
-				sarifPath, err := r.Run(context.Background(), runners.RunOpts{
-					RepoRoot:   repoRoot,
-					RulesDir:   rulesDir,
-					TimeoutSec: cfg.Scanners.TimeoutSec,
-				})
-				if errors.Is(err, runners.ErrUnavailable) {
-					skipped = append(skipped, fmt.Sprintf("%s (%v)", r.Name(), err))
-					continue
-				}
-				if err != nil {
-					skipped = append(skipped, fmt.Sprintf("%s (error: %v)", r.Name(), err))
-					continue
-				}
-				fs, err := sarif.ParseFile(sarifPath, r.Name(), repoRoot)
-				if err != nil {
-					return fmt.Errorf("parse %s output: %w", r.Name(), err)
-				}
-				findings = append(findings, fs...)
+				names = append(names, r.Name())
 			}
+			if verbose {
+				fmt.Fprintf(os.Stderr, "▸ running %d scanner(s) in parallel: %s\n", len(sel), strings.Join(names, ", "))
+			}
+			outcomes := runners.RunAll(context.Background(), sel, runners.RunOpts{
+				RepoRoot:   repoRoot,
+				RulesDir:   rulesDir,
+				TimeoutSec: cfg.Scanners.TimeoutSec,
+			}, repoRoot)
 
-			for _, s := range skipped {
-				fmt.Fprintf(os.Stderr, "⚠ skipped: %s\n", s)
+			findings, warnings, ranOK, failed := runners.Summarize(outcomes)
+			for _, w := range warnings {
+				fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
+			}
+			if verbose {
+				for _, oc := range outcomes {
+					switch {
+					case oc.Skip != "":
+						fmt.Fprintf(os.Stderr, "  %s: skipped\n", oc.Runner)
+					case oc.Err != nil:
+						fmt.Fprintf(os.Stderr, "  %s: failed: %v\n", oc.Runner, oc.Err)
+					default:
+						fmt.Fprintf(os.Stderr, "  %s: %d findings (%s)\n", oc.Runner, len(oc.Findings), oc.SARIFPath)
+					}
+				}
+			}
+			// all-fail = infra error, exit 2 (cobra error path)
+			if ranOK == 0 && failed > 0 {
+				return fmt.Errorf("all scanners failed")
 			}
 
 			switch format {
@@ -120,20 +120,41 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&fullScan, "full-scan", false, "ignore diff scoping")
 	cmd.Flags().StringVar(&format, "format", "markdown", "output: markdown|json|sarif")
 	cmd.Flags().StringVar(&scannerSel, "scanners", "", "comma-separated scanner selection (default: all enabled)")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "show scanner details (stderr, per-runner timing)")
 	return cmd
 }
 
 func scannersCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "list-scanners",
-		Short: "List known scanners with detected/available state",
+		Use:   "list-scanners [path]",
+		Short: "List scanners with detected/enabled state and versions",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			repoRoot := "."
+			if len(args) == 1 {
+				repoRoot = args[0]
+			}
+			cfg, err := config.Load(repoRoot)
+			if err != nil {
+				return err
+			}
+			disabled := cfg.DisabledSet()
+			fmt.Printf("%-10s %-10s %-9s %s\n", "SCANNER", "DETECTED", "ENABLED", "VERSION")
 			for _, r := range runners.All() {
+				ok, reason := r.Detect(repoRoot)
+				detected := "yes"
+				if !ok {
+					detected = "no (" + reason + ")"
+				}
+				enabled := "yes"
+				if disabled[r.Name()] {
+					enabled = "no"
+				}
 				v := r.Version()
 				if v == "" {
-					v = "not found"
+					v = "binary not found"
 				}
-				fmt.Printf("%-12s %s\n", r.Name(), v)
+				fmt.Printf("%-10s %-10s %-9s %s\n", r.Name(), detected, enabled, v)
 			}
 			return nil
 		},

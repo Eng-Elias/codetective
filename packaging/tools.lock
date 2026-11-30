@@ -1,5 +1,5 @@
 # Pinned external scanner versions. CI, release binaries, and the
 # container image all install from this file.
 opengrep  v2.1.0
-trivy     TBD  # round 3
-zizmor    TBD  # round 3
+trivy     v0.76.2
+zizmor    v1.33.1
