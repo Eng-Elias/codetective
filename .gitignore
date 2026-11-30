@@ -207,6 +207,7 @@ rebuild_docs/
 
 # Go build artifacts
 bin/
+/codetective
 dist/
 vendor/
 *.test

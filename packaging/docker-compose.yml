@@ -10,7 +10,7 @@ services:
       dockerfile: packaging/Dockerfile
     volumes:
       - ${SCAN_REPO:-.}:/repo:ro
-      - trivy-cache:/root/.cache/trivy
+      - trivy-cache:/cache/trivy
     working_dir: /repo
     # example: scan with a custom config
     # command: ["scan", "/repo", "--full-scan"]
