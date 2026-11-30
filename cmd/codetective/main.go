@@ -105,11 +105,16 @@ func scanCmd() *cobra.Command {
 				return fmt.Errorf("all scanners failed")
 			}
 
+			merged := model.Dedupe(findings)
+			if verbose && len(merged) != len(findings) {
+				fmt.Fprintf(os.Stderr, "  dedup: %d raw → %d merged\n", len(findings), len(merged))
+			}
+
 			switch format {
 			case "json":
-				return printJSON(findings)
+				return printJSON(merged)
 			default:
-				printFindingsTable(findings)
+				printFindingsTable(merged)
 			}
 			// exit codes land in round 5; always 0 for now
 			return nil
@@ -203,6 +208,27 @@ func findRulesDir(repoRoot string) (string, error) {
 }
 
 func printFindingsTable(findings []model.Finding) {
+	// summary counts by category x severity — always printed
+	counts := map[model.Category]map[model.Severity]int{}
+	for _, f := range findings {
+		if counts[f.Category] == nil {
+			counts[f.Category] = map[model.Severity]int{}
+		}
+		counts[f.Category][f.Severity]++
+	}
+	if len(findings) > 0 {
+		fmt.Printf("%-13s %8s %5s %7s %4s\n", "CATEGORY", "CRITICAL", "HIGH", "MEDIUM", "LOW")
+		for _, cat := range []model.Category{model.CategorySecurity, model.CategorySecrets, model.CategoryDeps, model.CategoryIaC, model.CategoryCI, model.CategoryPerformance, model.CategoryQuality} {
+			c, ok := counts[cat]
+			if !ok {
+				continue
+			}
+			fmt.Printf("%-13s %8d %5d %7d %4d\n", cat,
+				c[model.SeverityCritical], c[model.SeverityHigh], c[model.SeverityMedium], c[model.SeverityLow])
+		}
+		fmt.Println()
+	}
+
 	if len(findings) == 0 {
 		fmt.Println("no findings")
 		return
@@ -210,7 +236,7 @@ func printFindingsTable(findings []model.Finding) {
 	fmt.Printf("%-9s %-45s %s\n", "SEVERITY", "RULE", "LOCATION")
 	for _, f := range findings {
 		loc := fmt.Sprintf("%s:%d", f.Path, f.Line)
-		rule := f.RuleID
+		rule := strings.Join(f.RuleIDs, ",")
 		if len(rule) > 45 {
 			rule = rule[:42] + "..."
 		}
