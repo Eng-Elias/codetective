@@ -2,8 +2,13 @@ rules:
   - id: python.security.subprocess-shell-true
     languages: [python]
     severity: ERROR
-    message: subprocess invoked with shell=True — command injection risk if any part is user-controlled
+    message: subprocess invoked with shell enabled — command injection risk if any part is user-controlled
     metadata:
       category: security
+      cwe: CWE-78
+    # match any shell= value except the explicit safe shell=False —
+    # catches shell=True, shell=1, shell=os.name != "nt", variables.
+    # (real-world CVE variants: GHSA-38jr-29fh-w9vm used os.name != "nt")
     patterns:
-      - pattern: subprocess.$F(..., shell=True, ...)
+      - pattern: subprocess.$F(..., shell=$S, ...)
+      - pattern-not: subprocess.$F(..., shell=False, ...)

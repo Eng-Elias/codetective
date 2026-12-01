@@ -16,7 +16,7 @@
   <sub>rules: `opengrep:javascript.security.eval` · tools: opengrep · snippet: `return eval(code);`</sub>
 - **HIGH** `app.py:6` — hardcoded credential in source — move to env/secret store
   <sub>rules: `opengrep:python.security.hardcoded-password` · tools: opengrep · snippet: `password = "hunter2supersecret"`</sub>
-- **HIGH** `app.py:11` — subprocess invoked with shell=True — command injection risk if any part is user-controlled
+- **HIGH** `app.py:11` — subprocess invoked with shell enabled — command injection risk if any part is user-controlled
   <sub>rules: `opengrep:python.security.subprocess-shell-true` · tools: opengrep · snippet: `return subprocess.run(cmd, shell=True, capture_output=True)`</sub>
 - **HIGH** `app.py:16` — pickle.load/loads on untrusted data allows arbitrary code execution
   <sub>rules: `opengrep:python.security.pickle-deserialize` · tools: opengrep · snippet: `return pickle.loads(blob)`</sub>
