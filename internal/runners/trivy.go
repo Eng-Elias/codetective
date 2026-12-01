@@ -55,6 +55,8 @@ func trivyAsset() string {
 	return ""
 }
 
+func (r *trivyRunner) install(ctx context.Context) error { return r.res.download(ctx) }
+
 func (r *trivyRunner) Name() string    { return "trivy" }
 func (r *trivyRunner) Version() string { r.res.path(); return r.res.version }
 

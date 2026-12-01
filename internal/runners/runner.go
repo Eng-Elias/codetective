@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // Runner is one deterministic scanner that emits SARIF.
@@ -92,4 +94,26 @@ func knownNames() string {
 		names = append(names, r.Name())
 	}
 	return strings.Join(names, ", ")
+}
+
+type scannerInstaller interface {
+	install(ctx context.Context) error
+}
+
+func Install(ctx context.Context, selected []Runner) error {
+	var group errgroup.Group
+	for _, runner := range selected {
+		runner := runner
+		group.Go(func() error {
+			installer, ok := runner.(scannerInstaller)
+			if !ok {
+				return fmt.Errorf("%s: scanner does not support pinned installation", runner.Name())
+			}
+			if err := installer.install(ctx); err != nil {
+				return fmt.Errorf("%s install: %w", runner.Name(), err)
+			}
+			return nil
+		})
+	}
+	return group.Wait()
 }

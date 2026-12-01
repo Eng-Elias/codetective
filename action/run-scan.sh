@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -u -o pipefail
+
+WORKSPACE="${INPUT_PATH:-${GITHUB_WORKSPACE:-$PWD}}"
+FORMAT="${INPUT_FORMAT:-markdown}"
+FAIL_ON="${INPUT_FAIL_ON:-high}"
+SCANNERS="${INPUT_SCANNERS:-}"
+BASE="${INPUT_BASE:-${EVENT_BASE_SHA:-}}"
+HEAD="${INPUT_HEAD:-HEAD}"
+FULL_SCAN="${INPUT_FULL_SCAN:-false}"
+PUBLISH="${INPUT_PUBLISH:-true}"
+TEMP_DIR="${RUNNER_TEMP:-/tmp}"
+
+case "$FORMAT" in
+  json) REPORT_PATH="${TEMP_DIR}/codetective-report.json" ;;
+  sarif) REPORT_PATH="${TEMP_DIR}/codetective-report.sarif" ;;
+  *) REPORT_PATH="${TEMP_DIR}/codetective-report.md" ;;
+esac
+SARIF_PATH="${TEMP_DIR}/codetective.sarif"
+LOG_PATH="${TEMP_DIR}/codetective-scan.log"
+
+if [ ! -d "$WORKSPACE" ]; then
+  echo "codetective action: scan path does not exist: $WORKSPACE" >&2
+  exit 2
+fi
+cd "$WORKSPACE" || exit 2
+
+ARGS=(scan "$WORKSPACE" --format "$FORMAT" --output "$REPORT_PATH" --sarif-output "$SARIF_PATH" --fail-on "$FAIL_ON")
+if [ -n "$SCANNERS" ]; then
+  ARGS+=(--scanners "$SCANNERS")
+fi
+case "$(printf '%s' "$FULL_SCAN" | tr '[:upper:]' '[:lower:]')" in
+  true|1|yes)
+    ARGS+=(--full-scan)
+    ;;
+  *)
+    if [ -n "$BASE" ]; then
+      ARGS+=(--base "$BASE" --head "$HEAD")
+    fi
+    ;;
+esac
+
+case "$(printf '%s' "$PUBLISH" | tr '[:upper:]' '[:lower:]')" in
+  true|1|yes)
+    case "${GITHUB_EVENT_NAME:-}" in
+      pull_request|pull_request_target)
+        ARGS+=(--publish github)
+        ;;
+    esac
+    ;;
+  false|0|no)
+    ;;
+  *)
+    echo "codetective action: publish must be true or false, got: $PUBLISH" >&2
+    exit 2
+    ;;
+esac
+
+printf '▸ running codetective scan (format=%s fail_on=%s)\n' "$FORMAT" "$FAIL_ON"
+codetective "${ARGS[@]}" 2>&1 | tee "$LOG_PATH"
+STATUS=${PIPESTATUS[0]}
+
+FINDINGS_COUNT=0
+if [ -f "$SARIF_PATH" ] && command -v python3 >/dev/null 2>&1; then
+  FINDINGS_COUNT="$(python3 - "$SARIF_PATH" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        doc = json.load(f)
+    print(sum(len(run.get("results") or []) for run in doc.get("runs", [])))
+except Exception:
+    print(0)
+PY
+)"
+fi
+
+{
+  echo "findings_count=${FINDINGS_COUNT}"
+  echo "sarif_path=${SARIF_PATH}"
+  echo "exit_code=${STATUS}"
+  echo "report_path=${REPORT_PATH}"
+} >> "$GITHUB_OUTPUT"
+
+if [ "$FORMAT" = markdown ] && [ -f "$REPORT_PATH" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  cat "$REPORT_PATH" >> "$GITHUB_STEP_SUMMARY"
+fi
+
+printf '▸ codetective exit_code=%s findings_count=%s sarif=%s\n' "$STATUS" "$FINDINGS_COUNT" "$SARIF_PATH"
+exit "$STATUS"

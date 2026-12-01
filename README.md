@@ -62,13 +62,33 @@ report:
 
 Precedence: `--flag` > `CODETECTIVE_*` env > config file > defaults.
 
+## GitHub Actions / CI
+
+```yaml
+- uses: actions/checkout@v4
+  with: { fetch-depth: 0 }
+- uses: Eng-Elias/codetective-action@v1
+  with:
+    token: ${{ secrets.GITHUB_TOKEN }}
+    fail_on: high
+```
+
+The action installs the pinned release binary and scanners, scans the PR diff,
+writes normalized SARIF, and maintains one sticky PR comment. See
+`docs/CI.md` for inputs, outputs, concurrency, GitLab CI, and Jenkins examples.
+
 ## Container / self-host
 
 ```sh
-docker run --rm -v "$PWD:/scan" ghcr.io/eng-elias/codetective scan /scan
+docker run --rm \
+  -v "$PWD:/scan" \
+  -v codetective-trivy-cache:/cache/trivy \
+  ghcr.io/eng-elias/codetective:v0.3.0 \
+  scan /scan --full-scan
 ```
 
-See `packaging/docker-compose.yml` for the cached-trivy-DB variant.
+The image contains codetective, its ruleset, and SHA256-verified pinned scanner
+binaries. See `packaging/docker-compose.yml` for the cached-trivy-DB variant.
 Helm/Kubernetes is part of the v1.0 self-hosted SaaS release.
 
 ## Development

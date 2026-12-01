@@ -1,9 +1,9 @@
-# Pinned external scanner versions. CI, release binaries, and the
-# container image all install from this file.
-opengrep  v2.1.0
-trivy     v0.76.2
-zizmor    v1.33.1
+# Pinned external scanner versions and Linux release-artifact SHA256s.
+# CI, release binaries, the action, and the container image install these versions.
+# Columns: tool version amd64_sha256 arm64_sha256
+opengrep  v2.1.0   d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974  3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092
+trivy     v0.76.2  bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+zizmor    v1.33.1  3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43  aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35
 
-# SHA256 pins for release artifacts live in internal/runners/hashes.go
-# and are enforced on every auto-download (fail closed on mismatch).
+# macOS SHA256 pins for CLI auto-downloads live in internal/runners/hashes.go.
 # Update both files together when bumping versions.

@@ -52,6 +52,8 @@ func zizmorAsset() string {
 	return ""
 }
 
+func (r *zizmorRunner) install(ctx context.Context) error { return r.res.download(ctx) }
+
 func (r *zizmorRunner) Name() string    { return "zizmor" }
 func (r *zizmorRunner) Version() string { r.res.path(); return r.res.version }
 
