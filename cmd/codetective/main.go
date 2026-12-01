@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -29,7 +31,9 @@ type exitError struct {
 func (e *exitError) Error() string { return e.msg }
 
 func main() {
-	err := rootCmd().Execute()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := rootCmd().ExecuteContext(ctx)
 	if err == nil {
 		return
 	}
@@ -107,8 +111,8 @@ func scanCmd() *cobra.Command {
 				}
 				changedFiles = diffMap.Files()
 				if len(changedFiles) == 0 {
-					fmt.Println("no changes in diff — nothing to scan")
-					return nil
+					fmt.Fprintln(os.Stderr, "no changes in diff — nothing to scan")
+					return writeOutput(nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot})
 				}
 				if verbose {
 					fmt.Fprintf(os.Stderr, "▸ diff scope: %d file(s) changed\n", len(changedFiles))
@@ -122,13 +126,13 @@ func scanCmd() *cobra.Command {
 			if verbose {
 				fmt.Fprintf(os.Stderr, "▸ running %d scanner(s) in parallel: %s\n", len(sel), strings.Join(names, ", "))
 			}
-			outcomes := runners.RunAll(context.Background(), sel, runners.RunOpts{
+			outcomes := runners.RunAll(cmd.Context(), sel, runners.RunOpts{
 				RepoRoot:     repoRoot,
 				RulesDirs:    rulesDirs,
 				TimeoutSec:   cfg.Scanners.TimeoutSec,
 				ChangedFiles: changedFiles,
 				ScannerArgs:  cfg.Scanners.Args,
-			}, repoRoot)
+			})
 
 			findings, warnings, ranOK, failed := runners.Summarize(outcomes)
 			for _, w := range warnings {
@@ -168,7 +172,7 @@ func scanCmd() *cobra.Command {
 			if diffMap != nil {
 				scope = "added"
 			}
-			if err := writeOutput(merged, cfg, scope, base, head, repoRoot); err != nil {
+			if err := writeOutput(merged, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot}); err != nil {
 				return err
 			}
 
@@ -192,7 +196,14 @@ func scanCmd() *cobra.Command {
 	return cmd
 }
 
-func writeOutput(merged []model.Finding, cfg *config.Config, scope, base string, head string, repoRoot string) error {
+type outputMeta struct {
+	Scope    string
+	Base     string
+	Head     string
+	RepoRoot string
+}
+
+func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) error {
 	format := cfg.Report.Format
 	if format == "" {
 		format = "markdown"
@@ -214,11 +225,11 @@ func writeOutput(merged []model.Finding, cfg *config.Config, scope, base string,
 		enc.SetIndent("", "  ")
 		return enc.Encode(report.SARIFDocument(merged, version))
 	default:
-		target := filepath.Base(repoRoot)
-		if base != "" {
-			target = base + "…" + head
+		target := filepath.Base(meta.RepoRoot)
+		if meta.Scope == "added" && meta.Base != "" {
+			target = meta.Base + "…" + meta.Head
 		}
-		fmt.Fprint(out, report.Markdown(merged, report.Meta{Target: target, Scope: scope}))
+		fmt.Fprint(out, report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope}))
 		return nil
 	}
 }

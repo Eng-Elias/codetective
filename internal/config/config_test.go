@@ -99,7 +99,7 @@ func TestThresholdMatrix(t *testing.T) {
 	}{
 		{"high", []model.Finding{high}, true},
 		{"high", []model.Finding{med}, false},
-		{"high", []model.Finding{crit}, true},   // critical >= high
+		{"high", []model.Finding{crit}, true}, // critical >= high
 		{"critical", []model.Finding{high}, false},
 		{"critical", []model.Finding{crit}, true},
 		{"medium", []model.Finding{med}, true},

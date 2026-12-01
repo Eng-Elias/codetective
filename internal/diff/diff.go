@@ -5,7 +5,9 @@ package diff
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,6 +51,37 @@ func (m Map) Files() []string {
 
 var hunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
+// isShallow reports whether the repo is a shallow clone.
+func isShallow(repo string) bool {
+	// .git may be a file (worktrees/submodules) — cheap heuristic first
+	if _, err := os.Stat(filepath.Join(repo, ".git", "shallow")); err == nil {
+		return true
+	}
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "--is-shallow-repository").Output()
+	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
+// plusplusPath extracts the head-side path from a "+++" diff line,
+// handling git's C-style quoting of unusual paths (spaces, non-ASCII).
+func plusplusPath(line string) string {
+	rest := strings.TrimPrefix(line, "+++ ")
+	if strings.HasPrefix(rest, `"`) {
+		rest = unquoteDiffPath(rest)
+	}
+	return strings.TrimPrefix(rest, "b/")
+}
+
+// unquoteDiffPath strips git's C-style quoting of unusual paths
+// (spaces, quotes, non-ASCII). Unquoted paths pass through unchanged.
+func unquoteDiffPath(s string) string {
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if uq, err := strconv.Unquote(s); err == nil {
+			return uq
+		}
+	}
+	return s
+}
+
 // ChangedLines runs `git diff --unified=0 base...head` in repo and
 // parses the added-side ranges per file. Renames: both old and new
 // paths map to the new file's ranges (a finding attributed to either
@@ -65,7 +98,13 @@ func ChangedLines(repo, base, head string) (Map, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("git diff %s...%s: %v: %s", base, head, err, strings.TrimSpace(stderr.String()))
+		errmsg := strings.TrimSpace(stderr.String())
+		if isShallow(repo) {
+			return nil, fmt.Errorf("git diff %s...%s failed on a shallow clone: %v: %s\n"+
+				"hint: three-dot diffs need the merge-base — in CI check out full history "+
+				"(actions/checkout fetch-depth: 0) or run 'git fetch --unshallow'", base, head, err, errmsg)
+		}
+		return nil, fmt.Errorf("git diff %s...%s: %v: %s", base, head, err, errmsg)
 	}
 	return Parse(stdout.String()), nil
 }
@@ -80,8 +119,8 @@ func Parse(diffText string) Map {
 		switch {
 		case strings.HasPrefix(line, "rename from "):
 			renamedFrom = strings.TrimPrefix(line, "rename from ")
-		case strings.HasPrefix(line, "+++ b/"):
-			cur = strings.TrimPrefix(line, "+++ b/")
+		case strings.HasPrefix(line, "+++ b/") || strings.HasPrefix(line, `+++ "b/`):
+			cur = plusplusPath(line)
 			if _, ok := m[cur]; !ok {
 				m[cur] = []LineRange{}
 			}

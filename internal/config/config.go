@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -16,21 +17,21 @@ import (
 
 // Config is the codetective.yaml schema (v1).
 type Config struct {
-	Version   int        `yaml:"version"`
-	Scanners  Scanners   `yaml:"scanners"`
+	Version    int        `yaml:"version"`
+	Scanners   Scanners   `yaml:"scanners"`
 	Thresholds Thresholds `yaml:"thresholds"`
-	Paths     Paths      `yaml:"paths"`
-	Report    Report     `yaml:"report"`
-	Diff      Diff       `yaml:"diff"`
-	LLM       LLM        `yaml:"llm"`
+	Paths      Paths      `yaml:"paths"`
+	Report     Report     `yaml:"report"`
+	Diff       Diff       `yaml:"diff"`
+	LLM        LLM        `yaml:"llm"`
 }
 
 // LLM configures the AI layer (v0.4+) — written by 'codetective init',
 // unused by the deterministic v0.2 scan path.
 type LLM struct {
-	Provider  string `yaml:"provider"`   // openai-compatible | anthropic-compatible | ollama | ""
-	BaseURL   string `yaml:"base_url"`   // custom endpoint for *-compatible providers
-	Model     string `yaml:"model"`      // e.g. gpt-5-mini, claude-sonnet-4-5, qwen3-coder
+	Provider  string `yaml:"provider"`    // openai-compatible | anthropic-compatible | ollama | ""
+	BaseURL   string `yaml:"base_url"`    // custom endpoint for *-compatible providers
+	Model     string `yaml:"model"`       // e.g. gpt-5-mini, claude-sonnet-4-5, qwen3-coder
 	APIKeyEnv string `yaml:"api_key_env"` // env var holding the key — never the key itself
 }
 
@@ -66,10 +67,10 @@ const FileName = "codetective.yaml"
 // Defaults returns the built-in config (lowest precedence).
 func Defaults() *Config {
 	return &Config{
-		Version: 1,
-		Scanners: Scanners{TimeoutSec: 600},
+		Version:    1,
+		Scanners:   Scanners{TimeoutSec: 600},
 		Thresholds: Thresholds{FailOn: "high"},
-		Report:   Report{Format: "markdown"},
+		Report:     Report{Format: "markdown"},
 	}
 }
 
@@ -99,8 +100,7 @@ func (c *Config) ApplyEnv() {
 		c.Report.Format = v
 	}
 	if v := os.Getenv("CODETECTIVE_SCANNERS_TIMEOUT"); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
 			c.Scanners.TimeoutSec = n
 		}
 	}

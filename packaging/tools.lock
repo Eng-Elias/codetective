@@ -3,3 +3,7 @@
 opengrep  v2.1.0
 trivy     v0.76.2
 zizmor    v1.33.1
+
+# SHA256 pins for release artifacts live in internal/runners/hashes.go
+# and are enforced on every auto-download (fail closed on mismatch).
+# Update both files together when bumping versions.

@@ -79,14 +79,27 @@ func TestParseDiff(t *testing.T) {
 	}
 }
 
+func TestParseQuotedPaths(t *testing.T) {
+	// git C-quotes paths with spaces/special chars
+	diff := "diff --git \"a/my file.py\" \"b/my file.py\"\n" +
+		"--- \"a/my file.py\"\n" +
+		"+++ \"b/my file.py\"\n" +
+		"@@ -0,0 +3,2 @@\n" +
+		"+x\n+y\n"
+	m := Parse(diff)
+	if !m.Contains("my file.py", 3, 0) {
+		t.Errorf("quoted path should parse: map=%v", m)
+	}
+}
+
 func TestFilterFindings(t *testing.T) {
 	m := Parse(sampleDiff)
 	findings := []model.Finding{
 		{Path: "app.py", Line: 12, Severity: model.SeverityHigh},
-		{Path: "app.py", Line: 50, Severity: model.SeverityHigh},   // outside diff
+		{Path: "app.py", Line: 50, Severity: model.SeverityHigh},      // outside diff
 		{Path: "untouched.py", Line: 1, Severity: model.SeverityHigh}, // file not in diff
 		{Path: "renamed.py", Line: 5, Severity: model.SeverityHigh},
-		{Path: "app.py", Line: 0, Severity: model.SeverityHigh},    // file-level finding
+		{Path: "app.py", Line: 0, Severity: model.SeverityHigh}, // file-level finding
 	}
 	out := FilterFindings(findings, m, 0)
 	if len(out) != 3 {

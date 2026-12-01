@@ -31,10 +31,10 @@ type sarifDriver struct {
 }
 
 type sarifRule struct {
-	ID               string          `json:"id"`
-	ShortDescription sarifText       `json:"shortDescription"`
-	DefaultConfig    sarifDefConfig  `json:"defaultConfiguration"`
-	Properties       sarifRuleProps  `json:"properties"`
+	ID               string         `json:"id"`
+	ShortDescription sarifText      `json:"shortDescription"`
+	DefaultConfig    sarifDefConfig `json:"defaultConfiguration"`
+	Properties       sarifRuleProps `json:"properties"`
 }
 
 type sarifText struct {
@@ -50,11 +50,11 @@ type sarifRuleProps struct {
 }
 
 type sarifResult struct {
-	RuleID    string         `json:"ruleId"`
-	Level     string         `json:"level"`
-	Message   sarifText      `json:"message"`
+	RuleID    string          `json:"ruleId"`
+	Level     string          `json:"level"`
+	Message   sarifText       `json:"message"`
 	Locations []sarifLocation `json:"locations"`
-	Props     sarifResProps  `json:"properties"`
+	Props     sarifResProps   `json:"properties"`
 }
 
 type sarifLocation struct {

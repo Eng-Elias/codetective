@@ -2,8 +2,11 @@ package runners
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -124,7 +127,7 @@ func (r *binResolver) download(ctx context.Context) error {
 	}
 
 	tmp := dest + ".tmp"
-	if err := writeBinary(tmp, resp.Body, r.desc.ArchiveMember); err != nil {
+	if err := writeBinary(tmp, resp.Body, r.desc.ArchiveMember, url, r.desc.Name); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("%s download: %w", r.desc.Name, err)
 	}
@@ -139,18 +142,36 @@ func (r *binResolver) download(ctx context.Context) error {
 }
 
 // writeBinary writes the response to dst, extracting archiveMember
-// from a .tar.gz when named, otherwise copying verbatim.
-func writeBinary(dst string, body io.Reader, archiveMember string) error {
+// from a .tar.gz when named, otherwise copying verbatim. The raw
+// download stream is SHA256-verified against pinnedSHA256 before any
+// bytes reach disk-as-executable — fail closed when the asset hash is
+// not pinned.
+func writeBinary(dst string, body io.Reader, archiveMember, url, toolName string) error {
+	asset := filepath.Base(url)
+	want, ok := pinnedSHA256[asset]
+	if !ok {
+		return fmt.Errorf("%s: no pinned SHA256 for asset %q — refusing to run unverified code", toolName, asset)
+	}
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(raw)
+	got := hex.EncodeToString(sum[:])
+	if got != want {
+		return fmt.Errorf("%s: SHA256 mismatch for %s — got %s, want %s (possible tampering; refusing)", toolName, asset, got, want)
+	}
+
 	f, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	if archiveMember == "" {
-		_, err = io.Copy(f, body)
+		_, err = f.Write(raw)
 		return err
 	}
-	gz, err := gzip.NewReader(body)
+	gz, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}

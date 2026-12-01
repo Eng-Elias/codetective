@@ -100,6 +100,9 @@ func writeFinding(b *strings.Builder, f model.Finding) {
 	if f.Line > 0 {
 		loc = fmt.Sprintf("%s:%d", f.Path, f.Line)
 	}
+	if loc == "" {
+		loc = "(repository)"
+	}
 	// one-line summary for the bullet; multiline detail stays indented
 	msg := strings.TrimSpace(f.Message)
 	firstLine := msg

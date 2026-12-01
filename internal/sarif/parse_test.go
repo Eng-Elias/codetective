@@ -221,3 +221,36 @@ func TestParseInvalid(t *testing.T) {
 		t.Errorf("expected not-exist error, got %v", err)
 	}
 }
+
+func TestLocationlessResultNotDropped(t *testing.T) {
+	doc := []byte(`{"runs":[{"tool":{"driver":{"name":"t","rules":[{"id":"rule1"}]}},"results":[{"ruleId":"rule1","level":"error","message":{"text":"repo-level issue"},"locations":[]}]}]}`)
+	fs, err := Parse(doc, "test", "/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 1 {
+		t.Fatalf("locationless result must produce a finding, got %d", len(fs))
+	}
+	if fs[0].Line != 0 || fs[0].Path != "" {
+		t.Errorf("want repo-level finding (empty path, line 0): %+v", fs[0])
+	}
+}
+
+func TestNormalizePathAbsoluteOutOfRepo(t *testing.T) {
+	// absolute paths outside the repo must stay absolute — stripping
+	// the leading slash fakes a repo-relative path
+	got := normalizePath("/etc/passwd", "/repo", nil)
+	if got != "/etc/passwd" {
+		t.Errorf("out-of-repo absolute path corrupted: %q", got)
+	}
+	// in-repo absolute becomes relative
+	got = normalizePath("/repo/src/main.go", "/repo", nil)
+	if got != "src/main.go" {
+		t.Errorf("in-repo path should be relative: %q", got)
+	}
+	// plain relative passes through
+	got = normalizePath("src/main.go", "/repo", nil)
+	if got != "src/main.go" {
+		t.Errorf("relative path changed: %q", got)
+	}
+}

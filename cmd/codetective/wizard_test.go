@@ -48,10 +48,10 @@ func TestWizardCustomAnswers(t *testing.T) {
 
 func TestRenderConfigParses(t *testing.T) {
 	a := wizardAnswers{
-		scanners:  map[string]bool{"opengrep": true, "trivy": false, "zizmor": true},
-		failOn:    "medium",
-		provider:  "ollama",
-		model:     "qwen3-coder:30b",
+		scanners: map[string]bool{"opengrep": true, "trivy": false, "zizmor": true},
+		failOn:   "medium",
+		provider: "ollama",
+		model:    "qwen3-coder:30b",
 	}
 	out := renderConfig(a)
 

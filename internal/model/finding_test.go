@@ -142,7 +142,11 @@ func TestSortDeterministic(t *testing.T) {
 		mk(CategorySecurity, SeverityHigh, "a.py", 3, "opengrep", "r"),
 	}
 	out := Dedupe(in)
-	want := []struct{ sev Severity; path string; line int }{
+	want := []struct {
+		sev  Severity
+		path string
+		line int
+	}{
 		{SeverityCritical, "z.py", 1},
 		{SeverityHigh, "a.py", 3},
 		{SeverityHigh, "a.py", 9},

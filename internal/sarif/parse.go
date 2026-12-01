@@ -100,6 +100,20 @@ func Parse(data []byte, scanner, repoRoot string) ([]model.Finding, error) {
 			cat := inferCategory(scanner, rl, res, clean)
 			sev := resolveSeverity(res, rl, cat)
 			namespaced := scanner + ":" + clean
+			// results with no locations are repo-level findings —
+			// synthesize a file-level entry rather than silently dropping
+			if len(res.Locations) == 0 {
+				findings = append(findings, model.Finding{
+					RuleIDs:  []string{namespaced},
+					Severity: sev,
+					Category: cat,
+					Path:     "",
+					Line:     0,
+					Message:  strings.TrimSpace(res.Message.Text),
+					Scanners: []string{scanner},
+				})
+				continue
+			}
 			for _, loc := range res.Locations {
 				reg := loc.Physical.Region
 				p := normalizePath(loc.Physical.Artifact.URI, repoRoot, r.OriginalURIBaseIDs)
@@ -187,9 +201,13 @@ func normalizePath(uri, repoRoot string, bases map[string]uriRef) string {
 	if repoRoot != "" {
 		root := strings.ReplaceAll(repoRoot, "\\", "/")
 		if strings.HasPrefix(uri, root+"/") {
-			uri = uri[len(root)+1:]
+			return uri[len(root)+1:]
 		}
 	}
-	uri = strings.TrimPrefix(uri, "/")
-	return uri
+	// still absolute (outside the repo): keep it absolute — stripping
+	// the leading slash would fake a repo-relative path
+	if strings.HasPrefix(uri, "/") {
+		return uri
+	}
+	return strings.TrimPrefix(uri, "/")
 }

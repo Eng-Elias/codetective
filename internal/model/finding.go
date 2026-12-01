@@ -179,7 +179,6 @@ func fingerprint(f Finding) string {
 	return "fpv1:" + hex.EncodeToString(h[:])[:16]
 }
 
-
 // Sort orders findings deterministically: severity desc → path → line.
 // Reports and PR-comment diffs must be stable across runs.
 func Sort(fs []Finding) {

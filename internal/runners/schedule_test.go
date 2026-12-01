@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
 )
 
 // fakeRunner simulates a scanner: sleeps, then writes a minimal SARIF file.
@@ -20,9 +19,9 @@ type fakeRunner struct {
 	findings int
 }
 
-func (f *fakeRunner) Name() string                  { return f.name }
-func (f *fakeRunner) Version() string               { return "fake-1.0" }
-func (f *fakeRunner) Detect(string) (bool, string)  { return f.detect, "fake" }
+func (f *fakeRunner) Name() string                 { return f.name }
+func (f *fakeRunner) Version() string              { return "fake-1.0" }
+func (f *fakeRunner) Detect(string) (bool, string) { return f.detect, "fake" }
 
 func (f *fakeRunner) Run(ctx context.Context, opts RunOpts) (string, error) {
 	select {
@@ -73,7 +72,7 @@ func TestRunAllParallelTiming(t *testing.T) {
 		&fakeRunner{name: "c", delay: 300 * time.Millisecond, detect: true, findings: 1},
 	}
 	start := time.Now()
-	outcomes := RunAll(context.Background(), rs, RunOpts{RepoRoot: "/repo"}, "/repo")
+	outcomes := RunAll(context.Background(), rs, RunOpts{RepoRoot: "/repo"})
 	elapsed := time.Since(start)
 
 	if elapsed > 600*time.Millisecond {
@@ -100,7 +99,7 @@ func TestRunAllFailureIsolation(t *testing.T) {
 		&fakeRunner{name: "bad", delay: 10 * time.Millisecond, detect: true, failErr: fmt.Errorf("boom")},
 		&fakeRunner{name: "na", detect: false},
 	}
-	outcomes := RunAll(context.Background(), rs, RunOpts{RepoRoot: "/repo"}, "/repo")
+	outcomes := RunAll(context.Background(), rs, RunOpts{RepoRoot: "/repo"})
 	findings, warnings, ranOK, failed := Summarize(outcomes)
 
 	if ranOK != 1 {
@@ -112,8 +111,10 @@ func TestRunAllFailureIsolation(t *testing.T) {
 	if len(findings) != 2 {
 		t.Errorf("findings = %d, want 2 (failure must not kill other results)", len(findings))
 	}
-	if len(warnings) != 2 {
-		t.Errorf("warnings = %d, want 2 (one skip + one error): %v", len(warnings), warnings)
+	// n/a skips are silent (no noise on repos a scanner doesn't apply
+	// to) — only the error should warn
+	if len(warnings) != 1 {
+		t.Errorf("warnings = %d, want 1 (error only; n/a skip is silent): %v", len(warnings), warnings)
 	}
 }
 
@@ -144,4 +145,3 @@ func TestSummarizeAllFailed(t *testing.T) {
 		t.Errorf("ranOK=%d failed=%d, want 0/2", ranOK, failed)
 	}
 }
-
