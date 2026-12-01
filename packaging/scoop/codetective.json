@@ -1,0 +1,7 @@
+{
+  "_comment": "Scoop manifest stub — wire real URLs/hashes via goreleaser's scoop: section once a bucket repo exists.",
+  "version": "0.2.0",
+  "description": "Open-source AI code review — scanners + agents, one report",
+  "homepage": "https://github.com/Eng-Elias/codetective",
+  "license": "MIT"
+}

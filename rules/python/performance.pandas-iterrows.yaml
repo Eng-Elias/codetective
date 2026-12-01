@@ -1,0 +1,8 @@
+rules:
+  - id: python.performance.pandas-iterrows
+    languages: [python]
+    severity: WARNING
+    message: DataFrame.iterrows is slow — prefer vectorized ops or .itertuples()
+    metadata:
+      category: performance
+    pattern: $DF.iterrows()

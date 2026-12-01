@@ -1,0 +1,8 @@
+rules:
+  - id: javascript.security.eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: eval() executes arbitrary code — use JSON.parse or explicit dispatch instead
+    metadata:
+      category: security
+    pattern: eval(...)

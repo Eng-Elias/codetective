@@ -1,0 +1,14 @@
+rules:
+  - id: go.performance.query-in-loop
+    languages: [go]
+    severity: WARNING
+    message: database query inside a loop — N+1 pattern; batch or join instead
+    metadata:
+      category: performance
+    patterns:
+      - pattern: |
+          for $K, $V := range $ROWS {
+            ...
+            $DB.Query(...)
+            ...
+          }

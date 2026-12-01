@@ -1,3 +1,0 @@
-"""
-Codetective test suite.
-"""

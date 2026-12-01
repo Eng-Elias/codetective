@@ -1,0 +1,9 @@
+rules:
+  - id: javascript.security.hardcoded-api-key
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: hardcoded credential in source — move to env/secret store
+    metadata:
+      category: security
+    patterns:
+      - pattern-regex: (?i)(api_key|apikey|secret|token|password)\s*[:=]\s*["'][^"'\s]{8,}["']

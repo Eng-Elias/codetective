@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  push:
+    branches: [dev, qa, main]
+  pull_request:
+    branches: [dev, qa, main]
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+      - name: install scanners (pinned, see packaging/tools.lock)
+        run: |
+          mkdir -p .codetective/bin
+          curl -sL -o .codetective/bin/opengrep \
+            https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86
+          curl -sL https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz \
+            | tar xz -C .codetective/bin trivy
+          curl -sL https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz \
+            | tar xz -C .codetective/bin zizmor
+          chmod +x .codetective/bin/*
+          ls -la .codetective/bin/
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test ./...
+      - name: scan smoke test (own repo)
+        run: |
+          go build -o bin/codetective ./cmd/codetective
+          ./bin/codetective scan . --scanners opengrep

@@ -1,0 +1,11 @@
+rules:
+  - id: go.security.exec-sh-c
+    languages: [go]
+    severity: ERROR
+    message: exec.Command with sh -c — command injection risk if any part is user-controlled
+    metadata:
+      category: security
+    pattern-either:
+      - pattern: exec.Command("sh", "-c", ...)
+      - pattern: exec.Command("/bin/sh", "-c", ...)
+      - pattern: exec.Command("bash", "-c", ...)
