@@ -88,7 +88,7 @@ permissions, concurrency, GitLab CI, and Jenkins examples.
 docker run --rm \
   -v "$PWD:/scan" \
   -v codetective-trivy-cache:/cache/trivy \
-  ghcr.io/eng-elias/codetective:v0.3.0 \
+  ghcr.io/eng-elias/codetective:v0.3.1 \
   scan /scan --full-scan
 ```
 
