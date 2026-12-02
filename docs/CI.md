@@ -47,7 +47,7 @@ Until the dedicated action repository is published, the root action in this repo
 | `scanners` | all enabled | Comma-separated scanner selection |
 | `fail_on` | `high` | Exit 1 at or above this severity |
 | `base` | PR base SHA | Diff base ref/SHA |
-| `head` | `HEAD` | Diff head ref/SHA |
+| `head` | PR head SHA | Diff head ref/SHA |
 | `format` | `markdown` | Report file format: `markdown`, `json`, `sarif` |
 | `publish` | `true` | Post/update the sticky comment on PR events |
 | `full_scan` | `false` | Disable diff scoping |

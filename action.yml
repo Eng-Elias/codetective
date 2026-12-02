@@ -27,9 +27,9 @@ inputs:
     required: false
     default: ""
   head:
-    description: Head ref or SHA for diff-scoped scans
+    description: Head ref or SHA for diff-scoped scans; defaults to the pull request head SHA
     required: false
-    default: HEAD
+    default: ""
   format:
     description: Report format written to report_path (markdown, json, or sarif)
     required: false
@@ -95,4 +95,5 @@ runs:
         INPUT_FULL_SCAN: ${{ inputs.full_scan }}
         INPUT_PATH: ${{ inputs.path }}
         EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: bash "${{ github.action_path }}/action/run-scan.sh"
