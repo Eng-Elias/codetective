@@ -23,6 +23,7 @@ type Target struct {
 	PR        int
 	Token     string
 	CommitSHA string
+	Ref       string
 }
 
 type Options struct {
@@ -80,7 +81,7 @@ func PublishComment(ctx context.Context, markdown string, opts Options) (Result,
 		return result, nil
 	}
 
-	client, err := newClient(opts.Target.Token, firstNonEmpty(opts.Version, "dev"), opts.APIBaseURL)
+	client, err := NewClient(opts.Target.Token, firstNonEmpty(opts.Version, "dev"), opts.APIBaseURL)
 	if err != nil {
 		return Result{}, err
 	}
@@ -164,7 +165,8 @@ func validateTarget(t Target) error {
 	return nil
 }
 
-func newClient(token, version, apiBaseURL string) (*gogithub.Client, error) {
+// NewClient builds the shared GitHub API client used by all publishers.
+func NewClient(token, version, apiBaseURL string) (*gogithub.Client, error) {
 	clientOpts := []gogithub.ClientOptionsFunc{
 		gogithub.WithAuthToken(token),
 		gogithub.WithTimeout(30 * time.Second),

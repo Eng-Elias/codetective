@@ -56,6 +56,9 @@ paths:
   exclude: ["**/*_test.go"]
 diff:
   context_lines: 0     # widen PR scoping around hunks
+publish:
+  annotations: true    # inline PR review comments on exact diff lines
+  sarif_upload: auto   # auto | never | always; tier-gated by repo eligibility
 report:
   format: markdown     # markdown | json | sarif
 ```
@@ -74,8 +77,10 @@ Precedence: `--flag` > `CODETECTIVE_*` env > config file > defaults.
 ```
 
 The action installs the pinned release binary and scanners, scans the PR diff,
-writes normalized SARIF, and maintains one sticky PR comment. See
-`docs/CI.md` for inputs, outputs, concurrency, GitLab CI, and Jenkins examples.
+writes normalized SARIF, maintains one sticky PR comment, posts eligible
+findings inline in one batched review, and uploads SARIF to code scanning where
+the repository is eligible. See `docs/CI.md` for inputs, outputs, permissions,
+concurrency, GitLab CI, and Jenkins examples.
 
 ## Container / self-host
 

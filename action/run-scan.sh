@@ -9,6 +9,8 @@ BASE="${INPUT_BASE:-${EVENT_BASE_SHA:-}}"
 HEAD="${INPUT_HEAD:-${EVENT_HEAD_SHA:-HEAD}}"
 FULL_SCAN="${INPUT_FULL_SCAN:-false}"
 PUBLISH="${INPUT_PUBLISH:-true}"
+ANNOTATIONS="${INPUT_ANNOTATIONS:-}"
+SARIF_UPLOAD="${INPUT_SARIF_UPLOAD:-}"
 TEMP_DIR="${RUNNER_TEMP:-/tmp}"
 
 case "$FORMAT" in
@@ -28,6 +30,19 @@ cd "$WORKSPACE" || exit 2
 ARGS=(scan "$WORKSPACE" --format "$FORMAT" --output "$REPORT_PATH" --sarif-output "$SARIF_PATH" --fail-on "$FAIL_ON")
 if [ -n "$SCANNERS" ]; then
   ARGS+=(--scanners "$SCANNERS")
+fi
+if [ -n "$SARIF_UPLOAD" ]; then
+  case "$(printf '%s' "$SARIF_UPLOAD" | tr '[:upper:]' '[:lower:]')" in
+    auto|never|always) ARGS+=(--upload-sarif "$SARIF_UPLOAD") ;;
+    *) echo "codetective action: sarif_upload must be auto, never, or always, got: $SARIF_UPLOAD" >&2; exit 2 ;;
+  esac
+fi
+if [ -n "$ANNOTATIONS" ]; then
+  case "$(printf '%s' "$ANNOTATIONS" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes) ARGS+=(--annotations=true) ;;
+    false|0|no) ARGS+=(--annotations=false) ;;
+    *) echo "codetective action: annotations must be true or false, got: $ANNOTATIONS" >&2; exit 2 ;;
+  esac
 fi
 case "$(printf '%s' "$FULL_SCAN" | tr '[:upper:]' '[:lower:]')" in
   true|1|yes)

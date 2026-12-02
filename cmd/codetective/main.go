@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
+	"github.com/Eng-Elias/codetective/internal/publish/annotations"
 	ghpublish "github.com/Eng-Elias/codetective/internal/publish/github"
 	"github.com/Eng-Elias/codetective/internal/report"
 	"github.com/Eng-Elias/codetective/internal/runners"
@@ -63,9 +65,9 @@ func rootCmd() *cobra.Command {
 
 func scanCmd() *cobra.Command {
 	var base, head, format, scannerSel, failOn, sarifOutput, outputPath string
-	var publishProvider, token, repoSlug, commentMode string
+	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode string
 	var prNumber int
-	var fullScan, verbose, dryRun bool
+	var fullScan, verbose, dryRun, annotationsEnabled bool
 	cmd := &cobra.Command{
 		Use:   "scan [path]",
 		Short: "Scan a repo: scanners -> normalize -> dedup -> report",
@@ -91,7 +93,16 @@ func scanCmd() *cobra.Command {
 			if outputPath != "" {
 				cfg.Report.Output = outputPath
 			}
+			if uploadSARIFMode != "" {
+				cfg.Publish.SARIFUpload = uploadSARIFMode
+			}
+			if cmd.Flags().Changed("annotations") {
+				cfg.Publish.Annotations = annotationsEnabled
+			}
 			if err := cfg.ValidateFailOn(); err != nil {
+				return err
+			}
+			if err := cfg.ValidatePublish(); err != nil {
 				return err
 			}
 
@@ -144,7 +155,7 @@ func scanCmd() *cobra.Command {
 				changedFiles = diffMap.Files()
 				if len(changedFiles) == 0 {
 					fmt.Fprintln(os.Stderr, "no changes in diff — nothing to scan")
-					return writeOutputAndPublish(cmd.Context(), nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts)
+					return writeOutputAndPublish(cmd.Context(), nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap)
 				}
 				if verbose {
 					fmt.Fprintf(os.Stderr, "▸ diff scope: %d file(s) changed\n", len(changedFiles))
@@ -204,7 +215,7 @@ func scanCmd() *cobra.Command {
 			if diffMap != nil {
 				scope = "added"
 			}
-			if err := writeOutputAndPublish(cmd.Context(), merged, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts); err != nil {
+			if err := writeOutputAndPublish(cmd.Context(), merged, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap); err != nil {
 				return err
 			}
 
@@ -232,6 +243,8 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&repoSlug, "repo", "", "GitHub repository owner/name (default: CI environment)")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "pull request number (default: CI environment)")
 	cmd.Flags().StringVar(&commentMode, "comment-mode", "update", "sticky comment mode: create (if missing)|update|replace")
+	cmd.Flags().StringVar(&uploadSARIFMode, "upload-sarif", "", "upload normalized SARIF to GitHub code scanning: auto|never|always (default: config or auto)")
+	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the GitHub comment body instead of posting it")
 	return cmd
 }
@@ -302,7 +315,7 @@ func renderMarkdown(merged []model.Finding, meta outputMeta) string {
 	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope})
 }
 
-func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *ghpublish.Options) error {
+func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *ghpublish.Options, diffMap diff.Map) error {
 	if err := writeOutput(merged, cfg, meta); err != nil {
 		return err
 	}
@@ -327,6 +340,39 @@ func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *con
 		where = fmt.Sprintf("comment %d", result.CommentID)
 	}
 	fmt.Fprintf(os.Stderr, "▸ github comment %s: %s\n", result.Action, where)
+
+	if cfg.Publish.SARIFUpload != "never" {
+		sarifJSON, err := json.Marshal(report.SARIFDocument(merged, version))
+		if err != nil {
+			return fmt.Errorf("sarif upload render: %w", err)
+		}
+		upload, err := ghpublish.UploadSARIF(ctx, sarifJSON, ghpublish.SARIFUploadOptions{
+			Target:    publishOpts.Target,
+			Mode:      cfg.Publish.SARIFUpload,
+			Version:   version,
+			StartedAt: time.Now().UTC(),
+		})
+		switch {
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "⚠ sarif upload skipped: %v\n", err)
+		case upload.Skipped:
+			fmt.Fprintf(os.Stderr, "▸ sarif upload skipped: %s\n", upload.Reason)
+		case upload.Uploaded:
+			fmt.Fprintf(os.Stderr, "▸ sarif uploaded to code scanning: %s\n", upload.ID)
+		}
+	}
+
+	if cfg.Publish.Annotations {
+		review, err := annotations.PublishReview(ctx, merged, diffMap, annotations.Options{
+			Target:  publishOpts.Target,
+			Version: version,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "⚠ inline annotations skipped: %v\n", err)
+		} else if review.Posted > 0 {
+			fmt.Fprintf(os.Stderr, "▸ inline annotations: %d posted, %d remained in summary\n", review.Posted, review.Skipped)
+		}
+	}
 	return nil
 }
 

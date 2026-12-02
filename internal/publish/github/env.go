@@ -24,10 +24,12 @@ func ResolveTarget(repoFlag string, prFlag int, tokenFlag string) (Target, error
 		}
 	}
 
+	_, eventHeadSHA := prEventDetailsFromFile(os.Getenv("GITHUB_EVENT_PATH"))
 	if target.PR == 0 {
 		target.PR = prFromEnv()
 	}
-	target.CommitSHA = firstNonEmpty(os.Getenv("GITHUB_SHA"), os.Getenv("CI_COMMIT_SHA"), os.Getenv("GIT_COMMIT"))
+	target.CommitSHA = firstNonEmpty(eventHeadSHA, os.Getenv("GITHUB_SHA"), os.Getenv("CI_COMMIT_SHA"), os.Getenv("GIT_COMMIT"))
+	target.Ref = os.Getenv("GITHUB_REF")
 
 	if target.Token == "" {
 		return target, fmt.Errorf("github token missing: set GITHUB_TOKEN or pass --token")
@@ -91,10 +93,8 @@ func repoSlugFromURL(value string) string {
 }
 
 func prFromEnv() int {
-	if path := os.Getenv("GITHUB_EVENT_PATH"); path != "" {
-		if n := prFromEventFile(path); n > 0 {
-			return n
-		}
+	if n := prFromEventFile(os.Getenv("GITHUB_EVENT_PATH")); n > 0 {
+		return n
 	}
 	if n := prFromRef(os.Getenv("GITHUB_REF")); n > 0 {
 		return n
@@ -108,23 +108,35 @@ func prFromEnv() int {
 }
 
 func prFromEventFile(path string) int {
+	n, _ := prEventDetailsFromFile(path)
+	return n
+}
+
+func prEventDetailsFromFile(path string) (int, string) {
+	if path == "" {
+		return 0, ""
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
 	var payload struct {
 		Number      int `json:"number"`
 		PullRequest struct {
 			Number int `json:"number"`
+			Head   struct {
+				SHA string `json:"sha"`
+			} `json:"head"`
 		} `json:"pull_request"`
 	}
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return 0
+		return 0, ""
 	}
-	if payload.Number > 0 {
-		return payload.Number
+	n := payload.Number
+	if n <= 0 {
+		n = payload.PullRequest.Number
 	}
-	return payload.PullRequest.Number
+	return n, payload.PullRequest.Head.SHA
 }
 
 var pullRefRe = regexp.MustCompile(`^refs/pull/(\d+)/(?:merge|head)$`)

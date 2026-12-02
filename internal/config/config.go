@@ -23,6 +23,7 @@ type Config struct {
 	Paths      Paths      `yaml:"paths"`
 	Report     Report     `yaml:"report"`
 	Diff       Diff       `yaml:"diff"`
+	Publish    Publish    `yaml:"publish"`
 	LLM        LLM        `yaml:"llm"`
 }
 
@@ -62,6 +63,13 @@ type Diff struct {
 	ContextLines int `yaml:"context_lines"`
 }
 
+// Publish controls optional GitHub publishing surfaces. The sticky
+// comment remains the baseline; annotations and SARIF upload are additive.
+type Publish struct {
+	Annotations bool   `yaml:"annotations"`  // batch inline review comments on diff lines
+	SARIFUpload string `yaml:"sarif_upload"` // auto|never|always
+}
+
 const FileName = "codetective.yaml"
 
 // Defaults returns the built-in config (lowest precedence).
@@ -71,6 +79,7 @@ func Defaults() *Config {
 		Scanners:   Scanners{TimeoutSec: 600},
 		Thresholds: Thresholds{FailOn: "high"},
 		Report:     Report{Format: "markdown"},
+		Publish:    Publish{Annotations: true, SARIFUpload: "auto"},
 	}
 }
 
@@ -124,6 +133,19 @@ func (c *Config) ValidateFailOn() error {
 		return nil
 	}
 	return fmt.Errorf("thresholds.fail_on %q invalid — use critical|high|medium|low|info|never", c.Thresholds.FailOn)
+}
+
+// ValidatePublish normalizes publish settings.
+func (c *Config) ValidatePublish() error {
+	switch strings.ToLower(c.Publish.SARIFUpload) {
+	case "auto", "never", "always":
+		c.Publish.SARIFUpload = strings.ToLower(c.Publish.SARIFUpload)
+		return nil
+	case "":
+		c.Publish.SARIFUpload = "auto"
+		return nil
+	}
+	return fmt.Errorf("publish.sarif_upload %q invalid — use auto|never|always", c.Publish.SARIFUpload)
 }
 
 // ShouldFail reports whether findings cross the fail_on threshold.
@@ -201,4 +223,10 @@ report:
 diff:
   # widen diff scoping by N lines around each hunk (line-drift tolerance)
   context_lines: 0
+
+publish:
+  # post one batched review with inline comments for findings on diff lines
+  annotations: true
+  # upload normalized SARIF to GitHub code scanning: auto | never | always
+  sarif_upload: auto
 `

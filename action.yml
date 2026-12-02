@@ -38,6 +38,14 @@ inputs:
     description: Publish the sticky PR comment when running for a pull request
     required: false
     default: "true"
+  annotations:
+    description: Post batched inline review comments on diff lines (true/false); empty uses config/default
+    required: false
+    default: ""
+  sarif_upload:
+    description: Upload normalized SARIF to GitHub code scanning (auto/never/always); empty uses config/default
+    required: false
+    default: ""
   full_scan:
     description: Scan the full repository instead of diff-scoping to the pull request
     required: false
@@ -92,6 +100,8 @@ runs:
         INPUT_HEAD: ${{ inputs.head }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_PUBLISH: ${{ inputs.publish }}
+        INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+        INPUT_SARIF_UPLOAD: ${{ inputs.sarif_upload }}
         INPUT_FULL_SCAN: ${{ inputs.full_scan }}
         INPUT_PATH: ${{ inputs.path }}
         EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}

@@ -13,6 +13,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  security-events: write # optional; needed for SARIF code-scanning upload
 
 concurrency:
   group: codetective-pr-${{ github.event.pull_request.number }}
@@ -50,6 +51,8 @@ Until the dedicated action repository is published, the root action in this repo
 | `head` | PR head SHA | Diff head ref/SHA |
 | `format` | `markdown` | Report file format: `markdown`, `json`, `sarif` |
 | `publish` | `true` | Post/update the sticky comment on PR events |
+| `annotations` | config/default `true` | Post one batched review with inline diff comments (`true`/`false`) |
+| `sarif_upload` | config/default `auto` | Upload normalized SARIF to code scanning (`auto`/`never`/`always`) |
 | `full_scan` | `false` | Disable diff scoping |
 | `path` | `.` | Repository path to scan |
 
@@ -64,7 +67,11 @@ Until the dedicated action repository is published, the root action in this repo
 
 The action downloads the pinned release binary, verifies its checksum, installs pinned scanner binaries, scans once, writes normalized SARIF, and publishes one sticky comment on pull requests. It never rebuilds the Go binary on the runner.
 
-Forked pull requests receive a read-only GitHub token. Codetective still prints the report and exits according to findings; the comment publish step degrades to a warning when GitHub rejects the write.
+On pull requests, codetective also publishes findings inline when their exact line is present in the PR diff. All inline comments are submitted in **one batch review API call** (capped at 50 comments); off-diff findings and overflow remain in the sticky summary, so no finding is lost. `publish.annotations: false` disables this.
+
+SARIF upload is tier-gated in `auto` mode: public repositories upload directly; private repositories upload only when GitHub Advanced Security is enabled; otherwise codetective logs one skip line. `always` forces an attempt and `never` disables it. Upload failures are warnings and never change the scan exit code. SARIF processing is eventually consistent, so codetective does not poll or re-fetch the upload in the same run. Grant `security-events: write` when upload is desired.
+
+Forked pull requests receive a read-only GitHub token. Codetective still prints the report and exits according to findings; comment, annotation, and SARIF publishing degrade to warnings when GitHub rejects the writes.
 
 ### Recommended concurrency
 
@@ -113,11 +120,14 @@ paths:
     - "vendor/**"
 diff:
   context_lines: 0
+publish:
+  annotations: true       # batch inline PR review comments on diff lines
+  sarif_upload: auto      # auto | never | always
 report:
   format: markdown
 ```
 
-Action inputs override the config for `scanners`, `fail_on`, and output format. Config path excludes and diff context are still respected.
+Action inputs override the config for `scanners`, `fail_on`, output format, annotations, and SARIF upload when set. Config path excludes and diff context are still respected.
 
 ## Docker image
 
