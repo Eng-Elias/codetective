@@ -57,6 +57,8 @@ func opengrepAsset() string {
 	return ""
 }
 
+func (r *opengrepRunner) install(ctx context.Context) error { return r.res.download(ctx) }
+
 func (r *opengrepRunner) Name() string    { return "opengrep" }
 func (r *opengrepRunner) Version() string { r.res.path(); return r.res.version }
 

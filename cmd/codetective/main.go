@@ -6,16 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
+	"github.com/Eng-Elias/codetective/internal/publish/annotations"
+	ghpublish "github.com/Eng-Elias/codetective/internal/publish/github"
 	"github.com/Eng-Elias/codetective/internal/report"
 	"github.com/Eng-Elias/codetective/internal/runners"
 )
@@ -55,13 +59,15 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd())
+	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd())
 	return root
 }
 
 func scanCmd() *cobra.Command {
-	var base, head, format, scannerSel, failOn string
-	var fullScan, verbose bool
+	var base, head, format, scannerSel, failOn, sarifOutput, outputPath string
+	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode, checkName string
+	var prNumber int
+	var fullScan, verbose, dryRun, annotationsEnabled bool
 	cmd := &cobra.Command{
 		Use:   "scan [path]",
 		Short: "Scan a repo: scanners -> normalize -> dedup -> report",
@@ -84,8 +90,73 @@ func scanCmd() *cobra.Command {
 			}
 			cfg.ApplyEnv()
 			cfg.ApplyFlags(format, failOn)
+			if outputPath != "" {
+				cfg.Report.Output = outputPath
+			}
+			if uploadSARIFMode != "" {
+				cfg.Publish.SARIFUpload = uploadSARIFMode
+			}
+			if cmd.Flags().Changed("annotations") {
+				cfg.Publish.Annotations = annotationsEnabled
+			}
 			if err := cfg.ValidateFailOn(); err != nil {
 				return err
+			}
+			if err := cfg.ValidatePublish(); err != nil {
+				return err
+			}
+
+			if publishProvider != "" && publishProvider != "github" {
+				return fmt.Errorf("publish provider %q invalid — use github", publishProvider)
+			}
+			switch commentMode {
+			case "create", "update", "replace":
+			default:
+				return fmt.Errorf("comment mode %q invalid — use create|update|replace", commentMode)
+			}
+
+			var githubTarget *ghpublish.Target
+			if publishProvider != "" || checkName != "" {
+				target, err := ghpublish.ResolveTarget(repoSlug, prNumber, token)
+				if err != nil && !dryRun {
+					return err
+				}
+				if target.CommitSHA == "" {
+					target.CommitSHA = resolveCommitSHA(repoRoot, head)
+				}
+				githubTarget = &target
+			}
+
+			var publishOpts *ghpublish.Options
+			if publishProvider != "" {
+				publishOpts = &ghpublish.Options{
+					Target:  *githubTarget,
+					Mode:    commentMode,
+					DryRun:  dryRun,
+					Version: version,
+				}
+			}
+
+			publishCheck := func(findings []model.Finding) {
+				if checkName == "" || dryRun || githubTarget == nil {
+					return
+				}
+				state := "success"
+				description := fmt.Sprintf("%d finding(s); below fail_on=%s", len(findings), cfg.Thresholds.FailOn)
+				if cfg.ShouldFail(findings) {
+					state = "failure"
+					description = fmt.Sprintf("%d finding(s) at or above fail_on=%s", len(findings), cfg.Thresholds.FailOn)
+				}
+				if err := ghpublish.PublishStatus(cmd.Context(), ghpublish.StatusOptions{
+					Target:      *githubTarget,
+					Name:        checkName,
+					State:       state,
+					Description: description,
+					TargetURL:   actionsRunURL(),
+					Version:     version,
+				}); err != nil {
+					fmt.Fprintf(os.Stderr, "⚠ commit status %q not published: %v\n", checkName, err)
+				}
 			}
 
 			sel, err := runners.Select(scannerSel, cfg.DisabledSet())
@@ -112,7 +183,11 @@ func scanCmd() *cobra.Command {
 				changedFiles = diffMap.Files()
 				if len(changedFiles) == 0 {
 					fmt.Fprintln(os.Stderr, "no changes in diff — nothing to scan")
-					return writeOutput(nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot})
+					if err := writeOutputAndPublish(cmd.Context(), nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap); err != nil {
+						return err
+					}
+					publishCheck(nil)
+					return nil
 				}
 				if verbose {
 					fmt.Fprintf(os.Stderr, "▸ diff scope: %d file(s) changed\n", len(changedFiles))
@@ -172,12 +247,15 @@ func scanCmd() *cobra.Command {
 			if diffMap != nil {
 				scope = "added"
 			}
-			if err := writeOutput(merged, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot}); err != nil {
+			if err := writeOutputAndPublish(cmd.Context(), merged, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap); err != nil {
 				return err
 			}
 
+			shouldFail := cfg.ShouldFail(merged)
+			publishCheck(merged)
+
 			// exit codes: 0 clean/below threshold, 1 findings >= fail_on
-			if cfg.ShouldFail(merged) {
+			if shouldFail {
 				return &exitError{
 					code: 1,
 					msg:  fmt.Sprintf("codetective: %d finding(s) at or above fail_on=%s", len(merged), cfg.Thresholds.FailOn),
@@ -190,17 +268,29 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&head, "head", "HEAD", "head ref for diff scoping")
 	cmd.Flags().BoolVar(&fullScan, "full-scan", false, "ignore diff scoping")
 	cmd.Flags().StringVar(&format, "format", "", "output: markdown|json|sarif (default: config or markdown)")
+	cmd.Flags().StringVar(&sarifOutput, "sarif-output", "", "also write normalized SARIF to this file")
+	cmd.Flags().StringVar(&outputPath, "output", "", "write primary report to this file instead of stdout")
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "severity threshold for exit 1 (default: config or high)")
 	cmd.Flags().StringVar(&scannerSel, "scanners", "", "comma-separated scanner selection (default: all enabled)")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "show scanner details (stderr, per-runner timing)")
+	cmd.Flags().StringVar(&publishProvider, "publish", "", "publish report to a git provider: github")
+	cmd.Flags().StringVar(&token, "token", "", "GitHub token (default: GITHUB_TOKEN env)")
+	cmd.Flags().StringVar(&repoSlug, "repo", "", "GitHub repository owner/name (default: CI environment)")
+	cmd.Flags().IntVar(&prNumber, "pr", 0, "pull request number (default: CI environment)")
+	cmd.Flags().StringVar(&commentMode, "comment-mode", "update", "sticky comment mode: create (if missing)|update|replace")
+	cmd.Flags().StringVar(&uploadSARIFMode, "upload-sarif", "", "upload normalized SARIF to GitHub code scanning: auto|never|always (default: config or auto)")
+	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines")
+	cmd.Flags().StringVar(&checkName, "check-name", "", "publish a GitHub commit status with this context/name")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the GitHub comment body instead of posting it")
 	return cmd
 }
 
 type outputMeta struct {
-	Scope    string
-	Base     string
-	Head     string
-	RepoRoot string
+	Scope       string
+	Base        string
+	Head        string
+	RepoRoot    string
+	SARIFOutput string
 }
 
 func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) error {
@@ -217,21 +307,173 @@ func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) er
 		defer f.Close()
 		out = f
 	}
+	var writeErr error
 	switch format {
 	case "json":
-		return printJSON(out, merged)
+		writeErr = printJSON(out, merged)
 	case "sarif":
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(report.SARIFDocument(merged, version))
+		writeErr = enc.Encode(report.SARIFDocument(merged, version))
 	default:
-		target := filepath.Base(meta.RepoRoot)
-		if meta.Scope == "added" && meta.Base != "" {
-			target = meta.Base + "…" + meta.Head
+		fmt.Fprint(out, renderMarkdown(merged, meta))
+	}
+	if writeErr != nil {
+		return writeErr
+	}
+	if meta.SARIFOutput != "" && !(format == "sarif" && cfg.Report.Output == meta.SARIFOutput) {
+		if err := writeSARIFFile(meta.SARIFOutput, merged); err != nil {
+			return err
 		}
-		fmt.Fprint(out, report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope}))
+	}
+	return nil
+}
+
+func writeSARIFFile(path string, findings []model.Finding) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("sarif output: %w", err)
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report.SARIFDocument(findings, version)); err != nil {
+		return fmt.Errorf("sarif output: %w", err)
+	}
+	return nil
+}
+
+func renderMarkdown(merged []model.Finding, meta outputMeta) string {
+	target := filepath.Base(meta.RepoRoot)
+	if meta.Scope == "added" && meta.Base != "" {
+		target = meta.Base + "…" + meta.Head
+	}
+	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope})
+}
+
+func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *ghpublish.Options, diffMap diff.Map) error {
+	if err := writeOutput(merged, cfg, meta); err != nil {
+		return err
+	}
+	if publishOpts == nil {
 		return nil
 	}
+	result, err := ghpublish.PublishComment(ctx, renderMarkdown(merged, meta), *publishOpts)
+	if err != nil {
+		var permErr *ghpublish.PermissionError
+		if errors.As(err, &permErr) {
+			fmt.Fprintf(os.Stderr, "⚠ github publish skipped: insufficient token permissions (common for forked PRs): %v\n", permErr.Err)
+			return nil
+		}
+		return fmt.Errorf("publish github: %w", err)
+	}
+	if result.DryRun {
+		fmt.Fprintf(os.Stdout, "\n--- github comment dry run ---\n%s--- end github comment ---\n", result.Body)
+		return nil
+	}
+	where := result.URL
+	if where == "" {
+		where = fmt.Sprintf("comment %d", result.CommentID)
+	}
+	fmt.Fprintf(os.Stderr, "▸ github comment %s: %s\n", result.Action, where)
+
+	sarifUploaded := false
+	if cfg.Publish.SARIFUpload != "never" {
+		sarifJSON, err := json.Marshal(report.SARIFDocument(merged, version))
+		if err != nil {
+			return fmt.Errorf("sarif upload render: %w", err)
+		}
+		upload, err := ghpublish.UploadSARIF(ctx, sarifJSON, ghpublish.SARIFUploadOptions{
+			Target:     publishOpts.Target,
+			Mode:       cfg.Publish.SARIFUpload,
+			Version:    version,
+			APIBaseURL: publishOpts.APIBaseURL,
+			StartedAt:  time.Now().UTC(),
+		})
+		switch {
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "⚠ sarif upload skipped: %v\n", err)
+		case upload.Skipped:
+			fmt.Fprintf(os.Stderr, "▸ sarif upload skipped: %s\n", upload.Reason)
+		case upload.Uploaded:
+			sarifUploaded = true
+			fmt.Fprintf(os.Stderr, "▸ sarif uploaded to code scanning: %s\n", upload.ID)
+		}
+	}
+
+	// Code scanning already renders uploaded SARIF inline. Batch review
+	// comments are the fallback path for repos/modes without a successful
+	// upload; otherwise every finding would be duplicated on public repos.
+	if cfg.Publish.Annotations && !sarifUploaded {
+		review, err := annotations.PublishReview(ctx, merged, diffMap, annotations.Options{
+			Target:     publishOpts.Target,
+			Version:    version,
+			APIBaseURL: publishOpts.APIBaseURL,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "⚠ inline annotations skipped: %v\n", err)
+		} else if review.Posted > 0 {
+			fmt.Fprintf(os.Stderr, "▸ inline annotations: %d posted, %d remained in summary\n", review.Posted, review.Skipped)
+		}
+	}
+	return nil
+}
+
+func actionsRunURL() string {
+	server := firstNonEmptyEnv("GITHUB_SERVER_URL", "https://github.com")
+	repo := os.Getenv("GITHUB_REPOSITORY")
+	runID := os.Getenv("GITHUB_RUN_ID")
+	if repo == "" || runID == "" {
+		return ""
+	}
+	return strings.TrimRight(server, "/") + "/" + repo + "/actions/runs/" + runID
+}
+
+func firstNonEmptyEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func resolveCommitSHA(repoRoot, head string) string {
+	if head == "" {
+		head = "HEAD"
+	}
+	out, err := exec.Command("git", "-C", repoRoot, "rev-parse", head).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func installScannersCmd() *cobra.Command {
+	var scannerSel string
+	cmd := &cobra.Command{
+		Use:   "install-scanners",
+		Short: "Download pinned scanner binaries into the local cache",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sel, err := runners.Select(scannerSel, map[string]bool{})
+			if err != nil {
+				return err
+			}
+			if len(sel) == 0 {
+				return fmt.Errorf("no scanners selected")
+			}
+			if err := runners.Install(cmd.Context(), sel); err != nil {
+				return err
+			}
+			names := make([]string, 0, len(sel))
+			for _, runner := range sel {
+				names = append(names, runner.Name())
+			}
+			fmt.Fprintf(os.Stderr, "▸ scanner binaries ready: %s\n", strings.Join(names, ", "))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&scannerSel, "scanners", "", "comma-separated scanner selection (default: all)")
+	return cmd
 }
 
 func scannersCmd() *cobra.Command {

@@ -47,7 +47,7 @@ versions, verified) — or bring your own on `PATH`.
 
 ## Configuration
 
-`codetective init` writes an annotated `codetective.yaml`. Key knobs:
+`codetective init` writes an annotated `codetective.yaml` (full reference: `docs/CONFIG.md`). Key knobs:
 
 ```yaml
 thresholds:
@@ -56,19 +56,44 @@ paths:
   exclude: ["**/*_test.go"]
 diff:
   context_lines: 0     # widen PR scoping around hunks
+publish:
+  annotations: true    # inline PR review comments on exact diff lines
+  sarif_upload: auto   # auto | never | always; tier-gated by repo eligibility
 report:
   format: markdown     # markdown | json | sarif
 ```
 
 Precedence: `--flag` > `CODETECTIVE_*` env > config file > defaults.
 
+## GitHub Actions / CI
+
+```yaml
+- uses: actions/checkout@v4
+  with: { fetch-depth: 0 }
+- uses: Eng-Elias/codetective-action@v1
+  with:
+    token: ${{ secrets.GITHUB_TOKEN }}
+    fail_on: high
+```
+
+The action installs the pinned release binary and scanners, scans the PR diff,
+writes normalized SARIF, maintains one sticky PR comment, uploads SARIF to
+code scanning where eligible, and uses one batched inline review as the fallback
+when code scanning is unavailable. See `docs/CI.md` for inputs, outputs,
+permissions, concurrency, GitLab CI, and Jenkins examples.
+
 ## Container / self-host
 
 ```sh
-docker run --rm -v "$PWD:/scan" ghcr.io/eng-elias/codetective scan /scan
+docker run --rm \
+  -v "$PWD:/scan" \
+  -v codetective-trivy-cache:/cache/trivy \
+  ghcr.io/eng-elias/codetective:v0.3.0 \
+  scan /scan --full-scan
 ```
 
-See `packaging/docker-compose.yml` for the cached-trivy-DB variant.
+The image contains codetective, its ruleset, and SHA256-verified pinned scanner
+binaries. See `packaging/docker-compose.yml` for the cached-trivy-DB variant.
 Helm/Kubernetes is part of the v1.0 self-hosted SaaS release.
 
 ## Development

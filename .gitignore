@@ -215,3 +215,6 @@ coverage.out
 
 # Codetective runtime
 .codetective/
+
+# Local end-to-end test repository notes
+E2E_TEST_REPO.md
