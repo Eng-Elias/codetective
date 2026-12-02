@@ -1,7 +1,7 @@
 # GitHub Marketplace listing draft — codetective
 
-> Draft copy for the eventual dedicated `codetective-action` Marketplace entry.
-> Keep this aligned with `action.yml` before publishing.
+> Draft copy for the [`codetective-action`](https://github.com/Eng-Elias/codetective-action) Marketplace entry.
+> Keep this aligned with the action repository's `action.yml` before publishing.
 
 ## Name
 
@@ -72,4 +72,6 @@ Forked pull requests receive reduced token permissions. codetective still scans 
 
 ## Support
 
-Source, documentation, and issue links will point to `https://github.com/Eng-Elias/codetective` until the dedicated action repository exists.
+Action source: `https://github.com/Eng-Elias/codetective-action`
+
+Engine source, documentation, and issue links: `https://github.com/Eng-Elias/codetective`
