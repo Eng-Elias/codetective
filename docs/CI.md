@@ -67,7 +67,7 @@ Until the dedicated action repository is published, the root action in this repo
 
 The action downloads the pinned release binary, verifies its checksum, installs pinned scanner binaries, scans once, writes normalized SARIF, and publishes one sticky comment on pull requests. It never rebuilds the Go binary on the runner.
 
-On pull requests, codetective also publishes findings inline when their exact line is present in the PR diff. All inline comments are submitted in **one batch review API call** (capped at 50 comments); off-diff findings and overflow remain in the sticky summary, so no finding is lost. `publish.annotations: false` disables this.
+When SARIF upload is unavailable, skipped, or fails, codetective publishes findings inline as a fallback when their exact line is present in the PR diff. All fallback inline comments are submitted in **one batch review API call** (capped at 50 comments); off-diff findings and overflow remain in the sticky summary, so no finding is lost. Successful code-scanning uploads already render inline, so codetective does not duplicate them with its own review comments. `publish.annotations: false` disables the fallback.
 
 SARIF upload is tier-gated in `auto` mode: public repositories upload directly; private repositories upload only when GitHub Advanced Security is enabled; otherwise codetective logs one skip line. `always` forces an attempt and `never` disables it. Upload failures are warnings and never change the scan exit code. SARIF processing is eventually consistent, so codetective does not poll or re-fetch the upload in the same run. Grant `security-events: write` when upload is desired.
 

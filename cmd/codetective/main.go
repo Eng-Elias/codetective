@@ -341,16 +341,18 @@ func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *con
 	}
 	fmt.Fprintf(os.Stderr, "▸ github comment %s: %s\n", result.Action, where)
 
+	sarifUploaded := false
 	if cfg.Publish.SARIFUpload != "never" {
 		sarifJSON, err := json.Marshal(report.SARIFDocument(merged, version))
 		if err != nil {
 			return fmt.Errorf("sarif upload render: %w", err)
 		}
 		upload, err := ghpublish.UploadSARIF(ctx, sarifJSON, ghpublish.SARIFUploadOptions{
-			Target:    publishOpts.Target,
-			Mode:      cfg.Publish.SARIFUpload,
-			Version:   version,
-			StartedAt: time.Now().UTC(),
+			Target:     publishOpts.Target,
+			Mode:       cfg.Publish.SARIFUpload,
+			Version:    version,
+			APIBaseURL: publishOpts.APIBaseURL,
+			StartedAt:  time.Now().UTC(),
 		})
 		switch {
 		case err != nil:
@@ -358,14 +360,19 @@ func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *con
 		case upload.Skipped:
 			fmt.Fprintf(os.Stderr, "▸ sarif upload skipped: %s\n", upload.Reason)
 		case upload.Uploaded:
+			sarifUploaded = true
 			fmt.Fprintf(os.Stderr, "▸ sarif uploaded to code scanning: %s\n", upload.ID)
 		}
 	}
 
-	if cfg.Publish.Annotations {
+	// Code scanning already renders uploaded SARIF inline. Batch review
+	// comments are the fallback path for repos/modes without a successful
+	// upload; otherwise every finding would be duplicated on public repos.
+	if cfg.Publish.Annotations && !sarifUploaded {
 		review, err := annotations.PublishReview(ctx, merged, diffMap, annotations.Options{
-			Target:  publishOpts.Target,
-			Version: version,
+			Target:     publishOpts.Target,
+			Version:    version,
+			APIBaseURL: publishOpts.APIBaseURL,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "⚠ inline annotations skipped: %v\n", err)

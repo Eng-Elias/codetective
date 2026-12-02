@@ -77,10 +77,10 @@ Precedence: `--flag` > `CODETECTIVE_*` env > config file > defaults.
 ```
 
 The action installs the pinned release binary and scanners, scans the PR diff,
-writes normalized SARIF, maintains one sticky PR comment, posts eligible
-findings inline in one batched review, and uploads SARIF to code scanning where
-the repository is eligible. See `docs/CI.md` for inputs, outputs, permissions,
-concurrency, GitLab CI, and Jenkins examples.
+writes normalized SARIF, maintains one sticky PR comment, uploads SARIF to
+code scanning where eligible, and uses one batched inline review as the fallback
+when code scanning is unavailable. See `docs/CI.md` for inputs, outputs,
+permissions, concurrency, GitLab CI, and Jenkins examples.
 
 ## Container / self-host
 
