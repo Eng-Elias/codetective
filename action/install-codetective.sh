@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO="${CODETECTIVE_REPOSITORY:-Eng-Elias/codetective}"
-VERSION="${CODETECTIVE_VERSION:-v0.3.0}"
+VERSION="${CODETECTIVE_VERSION:-v0.3.1}"
 case "$VERSION" in
   v*) TAG="$VERSION" ;;
   *) TAG="v$VERSION" ;;

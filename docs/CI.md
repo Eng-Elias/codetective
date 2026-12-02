@@ -36,7 +36,7 @@ jobs:
           format: markdown
 ```
 
-Until the dedicated action repository is published, the root action in this repository can be used as `Eng-Elias/codetective@v0.3.1` with the same inputs.
+The action implementation and action-specific README live in [`Eng-Elias/codetective-action`](https://github.com/Eng-Elias/codetective-action). The root action in this repository remains available as `Eng-Elias/codetective@v0.3.1` with the same inputs.
 
 `fetch-depth: 0` is required for reliable pull-request diff scoping. Without the merge base, `--base` can fail on shallow checkouts.
 
