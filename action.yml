@@ -46,6 +46,10 @@ inputs:
     description: Upload normalized SARIF to GitHub code scanning (auto/never/always); empty uses config/default
     required: false
     default: ""
+  check_name:
+    description: Publish a commit status with this context/name; empty disables commit statuses
+    required: false
+    default: ""
   full_scan:
     description: Scan the full repository instead of diff-scoping to the pull request
     required: false
@@ -102,6 +106,7 @@ runs:
         INPUT_PUBLISH: ${{ inputs.publish }}
         INPUT_ANNOTATIONS: ${{ inputs.annotations }}
         INPUT_SARIF_UPLOAD: ${{ inputs.sarif_upload }}
+        INPUT_CHECK_NAME: ${{ inputs.check_name }}
         INPUT_FULL_SCAN: ${{ inputs.full_scan }}
         INPUT_PATH: ${{ inputs.path }}
         EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}

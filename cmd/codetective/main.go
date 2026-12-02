@@ -65,7 +65,7 @@ func rootCmd() *cobra.Command {
 
 func scanCmd() *cobra.Command {
 	var base, head, format, scannerSel, failOn, sarifOutput, outputPath string
-	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode string
+	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode, checkName string
 	var prNumber int
 	var fullScan, verbose, dryRun, annotationsEnabled bool
 	cmd := &cobra.Command{
@@ -106,16 +106,17 @@ func scanCmd() *cobra.Command {
 				return err
 			}
 
-			var publishOpts *ghpublish.Options
-			if publishProvider != "" {
-				if publishProvider != "github" {
-					return fmt.Errorf("publish provider %q invalid — use github", publishProvider)
-				}
-				switch commentMode {
-				case "create", "update", "replace":
-				default:
-					return fmt.Errorf("comment mode %q invalid — use create|update|replace", commentMode)
-				}
+			if publishProvider != "" && publishProvider != "github" {
+				return fmt.Errorf("publish provider %q invalid — use github", publishProvider)
+			}
+			switch commentMode {
+			case "create", "update", "replace":
+			default:
+				return fmt.Errorf("comment mode %q invalid — use create|update|replace", commentMode)
+			}
+
+			var githubTarget *ghpublish.Target
+			if publishProvider != "" || checkName != "" {
 				target, err := ghpublish.ResolveTarget(repoSlug, prNumber, token)
 				if err != nil && !dryRun {
 					return err
@@ -123,11 +124,38 @@ func scanCmd() *cobra.Command {
 				if target.CommitSHA == "" {
 					target.CommitSHA = resolveCommitSHA(repoRoot, head)
 				}
+				githubTarget = &target
+			}
+
+			var publishOpts *ghpublish.Options
+			if publishProvider != "" {
 				publishOpts = &ghpublish.Options{
-					Target:  target,
+					Target:  *githubTarget,
 					Mode:    commentMode,
 					DryRun:  dryRun,
 					Version: version,
+				}
+			}
+
+			publishCheck := func(findings []model.Finding) {
+				if checkName == "" || dryRun || githubTarget == nil {
+					return
+				}
+				state := "success"
+				description := fmt.Sprintf("%d finding(s); below fail_on=%s", len(findings), cfg.Thresholds.FailOn)
+				if cfg.ShouldFail(findings) {
+					state = "failure"
+					description = fmt.Sprintf("%d finding(s) at or above fail_on=%s", len(findings), cfg.Thresholds.FailOn)
+				}
+				if err := ghpublish.PublishStatus(cmd.Context(), ghpublish.StatusOptions{
+					Target:      *githubTarget,
+					Name:        checkName,
+					State:       state,
+					Description: description,
+					TargetURL:   actionsRunURL(),
+					Version:     version,
+				}); err != nil {
+					fmt.Fprintf(os.Stderr, "⚠ commit status %q not published: %v\n", checkName, err)
 				}
 			}
 
@@ -155,7 +183,11 @@ func scanCmd() *cobra.Command {
 				changedFiles = diffMap.Files()
 				if len(changedFiles) == 0 {
 					fmt.Fprintln(os.Stderr, "no changes in diff — nothing to scan")
-					return writeOutputAndPublish(cmd.Context(), nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap)
+					if err := writeOutputAndPublish(cmd.Context(), nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap); err != nil {
+						return err
+					}
+					publishCheck(nil)
+					return nil
 				}
 				if verbose {
 					fmt.Fprintf(os.Stderr, "▸ diff scope: %d file(s) changed\n", len(changedFiles))
@@ -219,8 +251,11 @@ func scanCmd() *cobra.Command {
 				return err
 			}
 
+			shouldFail := cfg.ShouldFail(merged)
+			publishCheck(merged)
+
 			// exit codes: 0 clean/below threshold, 1 findings >= fail_on
-			if cfg.ShouldFail(merged) {
+			if shouldFail {
 				return &exitError{
 					code: 1,
 					msg:  fmt.Sprintf("codetective: %d finding(s) at or above fail_on=%s", len(merged), cfg.Thresholds.FailOn),
@@ -245,6 +280,7 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&commentMode, "comment-mode", "update", "sticky comment mode: create (if missing)|update|replace")
 	cmd.Flags().StringVar(&uploadSARIFMode, "upload-sarif", "", "upload normalized SARIF to GitHub code scanning: auto|never|always (default: config or auto)")
 	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines")
+	cmd.Flags().StringVar(&checkName, "check-name", "", "publish a GitHub commit status with this context/name")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the GitHub comment body instead of posting it")
 	return cmd
 }
@@ -381,6 +417,23 @@ func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *con
 		}
 	}
 	return nil
+}
+
+func actionsRunURL() string {
+	server := firstNonEmptyEnv("GITHUB_SERVER_URL", "https://github.com")
+	repo := os.Getenv("GITHUB_REPOSITORY")
+	runID := os.Getenv("GITHUB_RUN_ID")
+	if repo == "" || runID == "" {
+		return ""
+	}
+	return strings.TrimRight(server, "/") + "/" + repo + "/actions/runs/" + runID
+}
+
+func firstNonEmptyEnv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
 
 func resolveCommitSHA(repoRoot, head string) string {

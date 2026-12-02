@@ -1,0 +1,27 @@
+# Copy into .gitlab-ci.yml or include it from another GitLab CI file.
+# v0.3 scans and gates on GitLab; PR publishing is GitHub-only until v0.5.
+
+codetective:
+  stage: test
+  image:
+    name: ghcr.io/eng-elias/codetective:v0.3.0
+    entrypoint: [""]
+  variables:
+    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.cache/trivy"
+  cache:
+    key: codetective-trivy
+    paths:
+      - .cache/trivy
+  script:
+    - |
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        codetective scan "$CI_PROJECT_DIR" \
+          --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" \
+          --head "$CI_COMMIT_SHA" \
+          --fail-on high
+      else
+        codetective scan "$CI_PROJECT_DIR" --full-scan --fail-on high
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'

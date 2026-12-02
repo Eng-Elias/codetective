@@ -4,6 +4,11 @@ version: 1
 scanners:
   disabled: []
   timeout_sec: 600
+  args:
+    # The root composite action cannot use GitHub's $/subpath self-reference
+    # syntax because bare $/ is invalid; low-severity self-repository noise is
+    # not actionable for this repository layout.
+    zizmor: "--min-severity medium"
 
 thresholds:
   fail_on: high
@@ -20,3 +25,7 @@ report:
 
 diff:
   context_lines: 0
+
+publish:
+  annotations: true
+  sarif_upload: auto

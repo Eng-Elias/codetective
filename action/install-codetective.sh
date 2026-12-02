@@ -9,6 +9,16 @@ case "$VERSION" in
 esac
 BARE_VERSION="${TAG#v}"
 
+if [ "$VERSION" = "local" ]; then
+  if command -v codetective >/dev/null 2>&1; then
+    echo "▸ using codetective already on PATH"
+    codetective version
+    exit 0
+  fi
+  echo "codetective action: version=local requires codetective on PATH" >&2
+  exit 2
+fi
+
 case "$(uname -s)" in
   Linux) OS=linux ;;
   Darwin) OS=darwin ;;

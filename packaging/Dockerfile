@@ -9,6 +9,8 @@ FROM debian:trixie-slim AS scanner-download
 
 COPY packaging/tools.lock /tmp/codetective-tools.lock
 
+WORKDIR /tmp
+
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && case "$(uname -m)" in \
@@ -30,7 +32,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
  && ZIZMOR_SHA=$(awk -v field="$HASH_FIELD" '$1 == "zizmor" { print $field }' /tmp/codetective-tools.lock) \
  && TRIVY_ASSET="trivy_${TRIVY_VERSION#v}_${TRIVY_ASSET_SUFFIX}.tar.gz" \
  && mkdir -p /opt/codetective-scanners \
- && cd /tmp \
  && curl -fLsS "https://github.com/opengrep/opengrep/releases/download/${OPENGREP_VERSION}/${OPENGREP_ASSET}" -o opengrep.download \
  && echo "${OPENGREP_SHA}  opengrep.download" | sha256sum -c - \
  && install -m 0755 opengrep.download /opt/codetective-scanners/opengrep \
@@ -48,7 +49,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system codetective \
+ && useradd --system --gid codetective --uid 10001 --create-home codetective \
+ && mkdir -p /cache/trivy /scan \
+ && chown -R codetective:codetective /cache/trivy /scan
 
 COPY --from=scanner-download /opt/codetective-scanners/opengrep /usr/local/bin/opengrep
 COPY --from=scanner-download /opt/codetective-scanners/trivy /usr/local/bin/trivy
@@ -62,6 +67,8 @@ ENV TRIVY_CACHE_DIR=/cache/trivy
 COPY codetective /usr/local/bin/codetective
 COPY rules /usr/local/bin/rules
 
+USER codetective
 WORKDIR /scan
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD codetective version >/dev/null || exit 1
 ENTRYPOINT ["codetective"]
 CMD ["scan", "."]

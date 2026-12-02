@@ -14,10 +14,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version: "1.26.0"
-          cache: true
+          cache: false
       - name: install scanners (pinned, see packaging/tools.lock)
         run: |
           mkdir -p .codetective/bin /tmp/codetective-tools
@@ -55,10 +57,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version: "1.26.0"
-          cache: true
+          cache: false
       - name: build codetective binary
         run: go build -o codetective ./cmd/codetective
       - name: build image

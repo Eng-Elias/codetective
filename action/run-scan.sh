@@ -11,6 +11,7 @@ FULL_SCAN="${INPUT_FULL_SCAN:-false}"
 PUBLISH="${INPUT_PUBLISH:-true}"
 ANNOTATIONS="${INPUT_ANNOTATIONS:-}"
 SARIF_UPLOAD="${INPUT_SARIF_UPLOAD:-}"
+CHECK_NAME="${INPUT_CHECK_NAME:-}"
 TEMP_DIR="${RUNNER_TEMP:-/tmp}"
 
 case "$FORMAT" in
@@ -43,6 +44,9 @@ if [ -n "$ANNOTATIONS" ]; then
     false|0|no) ARGS+=(--annotations=false) ;;
     *) echo "codetective action: annotations must be true or false, got: $ANNOTATIONS" >&2; exit 2 ;;
   esac
+fi
+if [ -n "$CHECK_NAME" ]; then
+  ARGS+=(--check-name "$CHECK_NAME")
 fi
 case "$(printf '%s' "$FULL_SCAN" | tr '[:upper:]' '[:lower:]')" in
   true|1|yes)

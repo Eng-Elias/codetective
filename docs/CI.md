@@ -14,6 +14,7 @@ permissions:
   contents: read
   pull-requests: write
   security-events: write # optional; needed for SARIF code-scanning upload
+  statuses: write        # optional; needed when check_name is set
 
 concurrency:
   group: codetective-pr-${{ github.event.pull_request.number }}
@@ -53,6 +54,7 @@ Until the dedicated action repository is published, the root action in this repo
 | `publish` | `true` | Post/update the sticky comment on PR events |
 | `annotations` | config/default `true` | Post one batched review with inline diff comments (`true`/`false`) |
 | `sarif_upload` | config/default `auto` | Upload normalized SARIF to code scanning (`auto`/`never`/`always`) |
+| `check_name` | empty/off | Publish a commit status context with this name |
 | `full_scan` | `false` | Disable diff scoping |
 | `path` | `.` | Repository path to scan |
 
@@ -71,7 +73,11 @@ When SARIF upload is unavailable, skipped, or fails, codetective publishes findi
 
 SARIF upload is tier-gated in `auto` mode: public repositories upload directly; private repositories upload only when GitHub Advanced Security is enabled; otherwise codetective logs one skip line. `always` forces an attempt and `never` disables it. Upload failures are warnings and never change the scan exit code. SARIF processing is eventually consistent, so codetective does not poll or re-fetch the upload in the same run. Grant `security-events: write` when upload is desired.
 
-Forked pull requests receive a read-only GitHub token. Codetective still prints the report and exits according to findings; comment, annotation, and SARIF publishing degrade to warnings when GitHub rejects the writes.
+When `check_name` is set, codetective creates a GitHub commit status after scanning. The status is `failure` exactly when the `fail_on` threshold is crossed and `success` otherwise, so branch protection and the process exit code stay consistent. Require the check in branch protection only after noise is proven low; flaky required checks train users to bypass them. Grant `statuses: write` when using this feature.
+
+Forked pull requests receive a read-only GitHub token. Codetective still prints the report and exits according to findings; comment, annotation, SARIF, and commit-status publishing degrade to warnings when GitHub rejects the writes.
+
+`version: local` is a development mode: the action uses a `codetective` binary already on `PATH` instead of downloading a release. The dogfood workflow uses this to test the exact PR binary.
 
 ### Recommended concurrency
 
@@ -127,7 +133,9 @@ report:
   format: markdown
 ```
 
-Action inputs override the config for `scanners`, `fail_on`, output format, annotations, and SARIF upload when set. Config path excludes and diff context are still respected.
+Action inputs override the config for `scanners`, `fail_on`, output format, annotations, SARIF upload, and commit status when set. Config path excludes, scanner args, and diff context are still respected. See [`docs/CONFIG.md`](CONFIG.md) for the full `codetective.yaml` reference.
+
+Ready-to-copy stubs also live in [`docs/examples/gitlab-ci.yml`](examples/gitlab-ci.yml) and [`docs/examples/Jenkinsfile`](examples/Jenkinsfile).
 
 ## Docker image
 
@@ -187,3 +195,47 @@ pipeline {
 ```
 
 On Jenkins pull-request jobs, `CHANGE_ID` and `GIT_COMMIT` are already understood for metadata, but PR publishing remains GitHub-only until the GitLab/platform round.
+
+## Troubleshooting
+
+### Forked pull requests do not receive comments or annotations
+
+This is expected with the default `pull_request` event: GitHub gives forked PRs a read-only token. The scan and threshold exit code still work. Do not use `pull_request_target` merely to publish comments unless you understand and mitigate the privilege-escalation risk.
+
+### `Resource not accessible by integration`
+
+Check workflow permissions:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+  statuses: write
+```
+
+Only grant the surfaces you use. Missing publish permissions are warnings; scanner/threshold behavior is unchanged.
+
+### SARIF does not appear in code scanning
+
+- Public repositories are eligible.
+- Private repositories need GitHub Advanced Security.
+- The token needs `security-events: write`.
+- Upload processing is eventually consistent; codetective intentionally does not poll it in the same run.
+- Use `sarif_upload: always` only when you intentionally want upload errors/log noise on ineligible repos.
+
+### Trivy is slow on cold runners
+
+Cache `~/.cache/trivy` on GitHub Actions or mount `/cache/trivy` when using Docker. The examples above show both forms.
+
+### Shallow checkout diff errors
+
+Use `actions/checkout` with `fetch-depth: 0`. Three-dot diffs need the merge base; shallow clones often do not have it.
+
+### Large reports or monorepos
+
+The sticky comment is truncated safely around 60KB and keeps the summary visible. Use `paths.exclude` for generated/vendor trees and `paths.include` or per-job `path` inputs to split monorepo ownership. Inline annotations remain capped at 50; overflow stays in the summary.
+
+### Commit status is missing
+
+Set `check_name`, grant `statuses: write`, and ensure the scan reaches completion. The status context is exactly the `check_name` value; use that same context in branch protection.

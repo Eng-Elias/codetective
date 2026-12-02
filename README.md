@@ -47,7 +47,7 @@ versions, verified) — or bring your own on `PATH`.
 
 ## Configuration
 
-`codetective init` writes an annotated `codetective.yaml`. Key knobs:
+`codetective init` writes an annotated `codetective.yaml` (full reference: `docs/CONFIG.md`). Key knobs:
 
 ```yaml
 thresholds:
