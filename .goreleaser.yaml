@@ -41,4 +41,5 @@ dockers:
       - "ghcr.io/eng-elias/codetective:latest"
     dockerfile: packaging/Dockerfile
     extra_files:
-      - rules/
+      - packaging/tools.lock
+      - rules
