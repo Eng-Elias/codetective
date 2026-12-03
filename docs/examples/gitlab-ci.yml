@@ -4,7 +4,7 @@
 codetective:
   stage: test
   image:
-    name: ghcr.io/eng-elias/codetective:v0.3.1
+    name: ghcr.io/eng-elias/codetective:v0.3.2
     entrypoint: [""]
   variables:
     TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.cache/trivy"

@@ -36,7 +36,7 @@ jobs:
           format: markdown
 ```
 
-The action implementation and action-specific README live in [`Eng-Elias/codetective-action`](https://github.com/Eng-Elias/codetective-action). The root action in this repository remains available as `Eng-Elias/codetective@v0.3.1` with the same inputs.
+The action implementation and action-specific README live in [`Eng-Elias/codetective-action`](https://github.com/Eng-Elias/codetective-action). The root action in this repository remains available as `Eng-Elias/codetective@v0.3.2` with the same inputs.
 
 `fetch-depth: 0` is required for reliable pull-request diff scoping. Without the merge base, `--base` can fail on shallow checkouts.
 
@@ -45,7 +45,7 @@ The action implementation and action-specific README live in [`Eng-Elias/codetec
 | Input | Default | Meaning |
 |---|---:|---|
 | `token` | `github.token` | Token used for the sticky PR comment |
-| `version` | `v0.3.1` | Pinned codetective release binary |
+| `version` | `v0.3.2` | Pinned codetective release binary |
 | `scanners` | all enabled | Comma-separated scanner selection |
 | `fail_on` | `high` | Exit 1 at or above this severity |
 | `base` | PR base SHA | Diff base ref/SHA |
@@ -145,7 +145,7 @@ The image contains `codetective`, the ruleset, and SHA256-verified pinned builds
 docker run --rm \
   -v "$PWD:/scan" \
   -v codetective-trivy-cache:/cache/trivy \
-  ghcr.io/eng-elias/codetective:v0.3.1 \
+  ghcr.io/eng-elias/codetective:v0.3.2 \
   scan /scan --full-scan
 ```
 
@@ -158,7 +158,7 @@ Publishing is GitHub-only in v0.3, but the Docker image works for scanning and t
 ```yaml
 codetective:
   image:
-    name: ghcr.io/eng-elias/codetective:v0.3.1
+    name: ghcr.io/eng-elias/codetective:v0.3.2
     entrypoint: [""]
   stage: test
   script:
@@ -185,7 +185,7 @@ pipeline {
           docker run --rm \
             -v "$WORKSPACE:/scan" \
             -v codetective-trivy-cache:/cache/trivy \
-            ghcr.io/eng-elias/codetective:v0.3.1 \
+            ghcr.io/eng-elias/codetective:v0.3.2 \
             scan /scan --full-scan --fail-on high
         '''
       }

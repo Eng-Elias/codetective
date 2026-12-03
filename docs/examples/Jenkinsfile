@@ -5,7 +5,7 @@ pipeline {
 
   environment {
     TRIVY_CACHE_VOLUME = 'codetective-trivy-cache'
-    CODETECTIVE_IMAGE = 'ghcr.io/eng-elias/codetective:v0.3.1'
+    CODETECTIVE_IMAGE = 'ghcr.io/eng-elias/codetective:v0.3.2'
   }
 
   stages {
