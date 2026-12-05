@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Eng-Elias/codetective/internal/model"
@@ -124,6 +125,163 @@ func TestValidateFailOnInvalid(t *testing.T) {
 	cfg.Thresholds.FailOn = "bogus"
 	if err := cfg.ValidateFailOn(); err == nil {
 		t.Error("invalid fail_on must error")
+	}
+}
+
+func TestLoadLLMBlock(t *testing.T) {
+	dir := t.TempDir()
+	content := `llm:
+  provider: anthropic-compatible
+  base_url: https://proxy.example.com
+  model: claude-sonnet-4-5
+  api_key_env: MY_ANTHROPIC_KEY
+  temperature: 0.2
+  max_tokens: 8192
+  timeout_sec: 60
+  max_retries: 4
+  max_calls: 50
+  max_total_tokens: 200000
+  agents:
+    review:
+      model: claude-haiku-4-5
+    triage:
+      model: claude-sonnet-4-5
+`
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := cfg.LLM
+	if l.Provider != "anthropic-compatible" || l.BaseURL != "https://proxy.example.com" {
+		t.Errorf("provider/base = %q %q", l.Provider, l.BaseURL)
+	}
+	if l.Model != "claude-sonnet-4-5" || l.APIKeyEnv != "MY_ANTHROPIC_KEY" {
+		t.Errorf("model/keyenv = %q %q", l.Model, l.APIKeyEnv)
+	}
+	if l.Temperature == nil || *l.Temperature != 0.2 {
+		t.Errorf("temperature = %v", l.Temperature)
+	}
+	if l.MaxTokens != 8192 || l.TimeoutSec != 60 || l.MaxRetries != 4 {
+		t.Errorf("limits = %d/%d/%d", l.MaxTokens, l.TimeoutSec, l.MaxRetries)
+	}
+	if l.MaxCalls != 50 || l.MaxTotalTokens != 200000 {
+		t.Errorf("budgets = %d/%d", l.MaxCalls, l.MaxTotalTokens)
+	}
+	if l.Agents.Review.Model != "claude-haiku-4-5" || l.Agents.Triage.Model != "claude-sonnet-4-5" {
+		t.Errorf("agents = %+v", l.Agents)
+	}
+	if err := cfg.ValidateLLM(); err != nil {
+		t.Errorf("ValidateLLM: %v", err)
+	}
+}
+
+func TestLLMEnvOverrides(t *testing.T) {
+	dir := t.TempDir()
+	content := "llm:\n  provider: ollama\n  model: qwen3-coder:30b\n"
+	os.WriteFile(filepath.Join(dir, FileName), []byte(content), 0o644)
+
+	t.Setenv("CODETECTIVE_LLM_PROVIDER", "openai-compatible")
+	t.Setenv("CODETECTIVE_LLM_BASE_URL", "https://gw.example.com/v1")
+	t.Setenv("CODETECTIVE_LLM_MODEL", "gpt-5-mini")
+	t.Setenv("CODETECTIVE_LLM_API_KEY_ENV", "GW_KEY")
+
+	cfg, _ := Load(dir)
+	cfg.ApplyEnv()
+	l := cfg.LLM
+	if l.Provider != "openai-compatible" || l.BaseURL != "https://gw.example.com/v1" {
+		t.Errorf("env provider/base = %q %q", l.Provider, l.BaseURL)
+	}
+	if l.Model != "gpt-5-mini" || l.APIKeyEnv != "GW_KEY" {
+		t.Errorf("env model/keyenv = %q %q", l.Model, l.APIKeyEnv)
+	}
+}
+
+func TestLLMModelFor(t *testing.T) {
+	l := LLM{Model: "shared", Agents: LLMAgents{
+		Review: AgentLLM{Model: "review-m"},
+	}}
+	if got := l.ModelFor("review"); got != "review-m" {
+		t.Errorf("review = %q", got)
+	}
+	if got := l.ModelFor("triage"); got != "shared" {
+		t.Errorf("triage falls back = %q", got)
+	}
+}
+
+func TestValidateLLM(t *testing.T) {
+	// empty provider = disabled, always valid
+	cfg := Defaults()
+	if err := cfg.ValidateLLM(); err != nil {
+		t.Errorf("default llm should validate: %v", err)
+	}
+
+	bad := Defaults()
+	bad.LLM.Provider = "bogus"
+	if err := bad.ValidateLLM(); err == nil {
+		t.Error("invalid provider must error")
+	}
+
+	hot := Defaults()
+	hot.LLM.Provider = "ollama"
+	temp := 5.0
+	hot.LLM.Temperature = &temp
+	if err := hot.ValidateLLM(); err == nil {
+		t.Error("temperature > 2 must error")
+	}
+
+	neg := Defaults()
+	neg.LLM.Provider = "ollama"
+	neg.LLM.MaxCalls = -1
+	if err := neg.ValidateLLM(); err == nil {
+		t.Error("negative max_calls must error")
+	}
+
+	// provider normalization: uppercase accepted
+	up := Defaults()
+	up.LLM.Provider = "OLLAMA"
+	if err := up.ValidateLLM(); err != nil {
+		t.Errorf("uppercase provider should normalize: %v", err)
+	}
+	if up.LLM.Provider != "ollama" {
+		t.Errorf("provider not normalized: %q", up.LLM.Provider)
+	}
+}
+
+func TestSecretWarnings(t *testing.T) {
+	// clean config — no warnings
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, FileName), []byte("llm:\n  provider: ollama\n  api_key_env: OPENAI_API_KEY\n"), 0o644)
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", cfg.Warnings)
+	}
+
+	// raw api_key: must warn
+	dir2 := t.TempDir()
+	os.WriteFile(filepath.Join(dir2, FileName), []byte("llm:\n  provider: openai-compatible\n  api_key: sk-abcdefghijklmnopqrstuvwxyz\n"), 0o644)
+	cfg2, _ := Load(dir2)
+	if len(cfg2.Warnings) == 0 {
+		t.Error("api_key: should produce a warning")
+	}
+
+	// token-shaped value anywhere must warn
+	dir3 := t.TempDir()
+	os.WriteFile(filepath.Join(dir3, FileName), []byte("# note: key ghp_abcdefghijklmnopqrstuvwxyz1234 here\n"), 0o644)
+	cfg3, _ := Load(dir3)
+	found := false
+	for _, w := range cfg3.Warnings {
+		if strings.Contains(w, "API key") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("token-shaped value should warn, got %v", cfg3.Warnings)
 	}
 }
 

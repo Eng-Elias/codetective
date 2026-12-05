@@ -59,14 +59,15 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd())
+	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd(), llmCmd())
 	return root
 }
 
 func scanCmd() *cobra.Command {
 	var base, head, format, scannerSel, failOn, sarifOutput, outputPath string
 	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode, checkName string
-	var prNumber int
+	var apiKeyEnv string
+	var prNumber, maxLLMCalls, maxLLMTokens int
 	var fullScan, verbose, dryRun, annotationsEnabled bool
 	cmd := &cobra.Command{
 		Use:   "scan [path]",
@@ -99,10 +100,26 @@ func scanCmd() *cobra.Command {
 			if cmd.Flags().Changed("annotations") {
 				cfg.Publish.Annotations = annotationsEnabled
 			}
+			// AI-layer flag overrides (consumed by the v0.4 agents).
+			if cmd.Flags().Changed("api-key-env") {
+				cfg.LLM.APIKeyEnv = apiKeyEnv
+			}
+			if cmd.Flags().Changed("max-llm-calls") {
+				cfg.LLM.MaxCalls = maxLLMCalls
+			}
+			if cmd.Flags().Changed("max-llm-tokens") {
+				cfg.LLM.MaxTotalTokens = maxLLMTokens
+			}
+			for _, w := range cfg.Warnings {
+				fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
+			}
 			if err := cfg.ValidateFailOn(); err != nil {
 				return err
 			}
 			if err := cfg.ValidatePublish(); err != nil {
+				return err
+			}
+			if err := cfg.ValidateLLM(); err != nil {
 				return err
 			}
 
@@ -282,6 +299,9 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines")
 	cmd.Flags().StringVar(&checkName, "check-name", "", "publish a GitHub commit status with this context/name")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the GitHub comment body instead of posting it")
+	cmd.Flags().StringVar(&apiKeyEnv, "api-key-env", "", "env var holding the LLM API key (AI layer; overrides llm.api_key_env)")
+	cmd.Flags().IntVar(&maxLLMCalls, "max-llm-calls", 0, "cap total LLM calls this scan (AI layer; overrides llm.max_calls)")
+	cmd.Flags().IntVar(&maxLLMTokens, "max-llm-tokens", 0, "cap total LLM tokens this scan (AI layer; overrides llm.max_total_tokens)")
 	return cmd
 }
 

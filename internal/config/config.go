@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -25,15 +26,61 @@ type Config struct {
 	Diff       Diff       `yaml:"diff"`
 	Publish    Publish    `yaml:"publish"`
 	LLM        LLM        `yaml:"llm"`
+	// Warnings collects non-fatal config issues (e.g. key-shaped values
+	// found in the file). Populated by Load; printed by callers.
+	Warnings []string `yaml:"-"`
 }
 
-// LLM configures the AI layer (v0.4+) — written by 'codetective init',
-// unused by the deterministic v0.2 scan path.
+// LLM configures the AI layer (v0.4+). Provider "" disables the AI
+// layer entirely — the deterministic pipeline is unaffected.
 type LLM struct {
 	Provider  string `yaml:"provider"`    // openai-compatible | anthropic-compatible | ollama | ""
 	BaseURL   string `yaml:"base_url"`    // custom endpoint for *-compatible providers
 	Model     string `yaml:"model"`       // e.g. gpt-5-mini, claude-sonnet-4-5, qwen3-coder
 	APIKeyEnv string `yaml:"api_key_env"` // env var holding the key — never the key itself
+
+	Temperature *float64 `yaml:"temperature"` // nil = provider default; 0 = deterministic
+	MaxTokens   int      `yaml:"max_tokens"`  // per-call output cap; 0 = provider default
+	TimeoutSec  int      `yaml:"timeout_sec"` // per-request timeout
+	MaxRetries  int      `yaml:"max_retries"` // retries on 429/5xx/transport errors
+
+	// Cost guardrails — per-scan budgets, 0 = unlimited.
+	MaxCalls       int `yaml:"max_calls"`        // total LLM calls per scan (--max-llm-calls overrides)
+	MaxTotalTokens int `yaml:"max_total_tokens"` // total tokens (prompt+completion) per scan
+
+	Agents LLMAgents `yaml:"agents"` // per-agent overrides
+}
+
+// LLMAgents holds per-agent settings under llm.agents.*.
+type LLMAgents struct {
+	Review AgentLLM `yaml:"review"`
+	Triage AgentLLM `yaml:"triage"`
+}
+
+// AgentLLM is the per-agent override block.
+type AgentLLM struct {
+	Model string `yaml:"model"` // overrides llm.model for this agent only
+}
+
+// ModelFor returns the effective model for an agent ("review", "triage"):
+// the per-agent override wins over the shared llm.model.
+func (l LLM) ModelFor(agent string) string {
+	var override string
+	switch agent {
+	case "review":
+		override = l.Agents.Review.Model
+	case "triage":
+		override = l.Agents.Triage.Model
+	}
+	if override != "" {
+		return override
+	}
+	return l.Model
+}
+
+// Enabled reports whether the AI layer is configured.
+func (l LLM) Enabled() bool {
+	return l.Provider != ""
 }
 
 type Scanners struct {
@@ -80,6 +127,9 @@ func Defaults() *Config {
 		Thresholds: Thresholds{FailOn: "high"},
 		Report:     Report{Format: "markdown"},
 		Publish:    Publish{Annotations: true, SARIFUpload: "auto"},
+		// LLM defaults apply only when provider is enabled; Provider ""
+		// keeps the AI layer off.
+		LLM: LLM{TimeoutSec: 120, MaxRetries: 2},
 	}
 }
 
@@ -97,6 +147,7 @@ func Load(repoRoot string) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
+	cfg.Warnings = secretWarnings(data)
 	return cfg, nil
 }
 
@@ -112,6 +163,19 @@ func (c *Config) ApplyEnv() {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
 			c.Scanners.TimeoutSec = n
 		}
+	}
+	// LLM overrides — CODETECTIVE_LLM_* mirrors the yaml keys.
+	if v := os.Getenv("CODETECTIVE_LLM_PROVIDER"); v != "" {
+		c.LLM.Provider = v
+	}
+	if v := os.Getenv("CODETECTIVE_LLM_BASE_URL"); v != "" {
+		c.LLM.BaseURL = v
+	}
+	if v := os.Getenv("CODETECTIVE_LLM_MODEL"); v != "" {
+		c.LLM.Model = v
+	}
+	if v := os.Getenv("CODETECTIVE_LLM_API_KEY_ENV"); v != "" {
+		c.LLM.APIKeyEnv = v
 	}
 }
 
@@ -146,6 +210,33 @@ func (c *Config) ValidatePublish() error {
 		return nil
 	}
 	return fmt.Errorf("publish.sarif_upload %q invalid — use auto|never|always", c.Publish.SARIFUpload)
+}
+
+// ValidateLLM normalizes and checks the llm block. Provider "" means the
+// AI layer is disabled and is always valid.
+func (c *Config) ValidateLLM() error {
+	l := &c.LLM
+	l.Provider = strings.ToLower(strings.TrimSpace(l.Provider))
+	switch l.Provider {
+	case "", "openai-compatible", "anthropic-compatible", "ollama":
+	default:
+		return fmt.Errorf("llm.provider %q invalid — use openai-compatible|anthropic-compatible|ollama", l.Provider)
+	}
+	if l.Temperature != nil && (*l.Temperature < 0 || *l.Temperature > 2) {
+		return fmt.Errorf("llm.temperature %v out of range — use 0..2", *l.Temperature)
+	}
+	for name, n := range map[string]int{
+		"llm.max_tokens":       l.MaxTokens,
+		"llm.timeout_sec":      l.TimeoutSec,
+		"llm.max_retries":      l.MaxRetries,
+		"llm.max_calls":        l.MaxCalls,
+		"llm.max_total_tokens": l.MaxTotalTokens,
+	} {
+		if n < 0 {
+			return fmt.Errorf("%s must be >= 0", name)
+		}
+	}
+	return nil
 }
 
 // ShouldFail reports whether findings cross the fail_on threshold.
@@ -185,6 +276,46 @@ func (c *Config) DisabledSet() map[string]bool {
 		out[n] = true
 	}
 	return out
+}
+
+// secretKeyPattern matches yaml mapping keys that would hold a raw secret.
+// api_key_env is the supported pattern (names an env var) and is not listed.
+var secretKeyPattern = regexp.MustCompile(`(?m)^\s*(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|secret)\s*:`)
+
+// secretValuePatterns match well-known token shapes. Kept to established
+// prefixes to limit false positives; the api_key warning above is the
+// primary guard since our schema has no secret-bearing keys at all.
+var secretValuePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`\bsk-(?:ant-|proj-|or-|svcacct-)?[A-Za-z0-9_-]{16,}\b`),
+	regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b`),
+	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),
+	regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`),
+	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
+}
+
+// secretWarnings scans raw config bytes for key-shaped values. Secrets are
+// only ever read from env vars (llm.api_key_env names the var); a raw key
+// in codetective.yaml is both unsupported and a leak risk, so we warn.
+func secretWarnings(data []byte) []string {
+	var warnings []string
+	seen := map[string]bool{}
+	add := func(msg string) {
+		if !seen[msg] {
+			seen[msg] = true
+			warnings = append(warnings, msg)
+		}
+	}
+	if secretKeyPattern.Match(data) {
+		add("config contains a secret-looking key (api_key/secret/token/password) — codetective never reads keys from this file; use llm.api_key_env to name an environment variable instead")
+	}
+	for _, re := range secretValuePatterns {
+		if re.Match(data) {
+			add("config contains what looks like an API key/token — remove it; keys belong in env vars referenced by llm.api_key_env")
+			break
+		}
+	}
+	return warnings
 }
 
 const Starter = `# codetective.yaml — engine configuration (v1)
@@ -229,4 +360,24 @@ publish:
   annotations: true
   # upload normalized SARIF to GitHub code scanning: auto | never | always
   sarif_upload: auto
+
+# llm: (v0.4 AI layer — optional; omit or provider: "" to disable)
+# Secrets hygiene: api_key_env names an ENV VAR holding the key —
+# never put the key itself in this file.
+#llm:
+#  provider: ollama              # ollama | openai-compatible | anthropic-compatible
+#  base_url: http://localhost:11434/v1   # default per provider; /v1-style root for *-compatible
+#  model: qwen3-coder:30b
+#  api_key_env: OPENAI_API_KEY   # env var name, not the key (ollama needs none)
+#  temperature: 0                # 0 = deterministic (recommended for review)
+#  max_tokens: 4096              # per-call output cap (0 = provider default)
+#  timeout_sec: 120
+#  max_retries: 2                # retries on 429/5xx only
+#  max_calls: 0                  # per-scan LLM call cap (0 = unlimited)
+#  max_total_tokens: 0           # per-scan token budget (0 = unlimited)
+#  agents:                       # per-agent model overrides
+#    review:
+#      model: ""
+#    triage:
+#      model: ""
 `
