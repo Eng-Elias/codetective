@@ -38,6 +38,8 @@ release:
 dockers:
   - image_templates:
       - "ghcr.io/eng-elias/codetective:{{ .Tag }}"
+      - "ghcr.io/eng-elias/codetective:v{{ .Major }}.{{ .Minor }}"
+      - "ghcr.io/eng-elias/codetective:v{{ .Major }}"
       - "ghcr.io/eng-elias/codetective:latest"
     dockerfile: packaging/Dockerfile
     extra_files:

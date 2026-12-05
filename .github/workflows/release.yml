@@ -21,6 +21,25 @@ jobs:
         with:
           go-version: "1.26.0"
           cache: false
+      - name: verify release tag source
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          git fetch origin qa:refs/remotes/origin/qa
+          git fetch origin main:refs/remotes/origin/main
+          TAG_SHA="$(git rev-parse "${GITHUB_REF_NAME}^{}")"
+          RELEASE_BRANCH=""
+          if git show-ref --verify --quiet refs/remotes/origin/main && git merge-base --is-ancestor "$TAG_SHA" refs/remotes/origin/main; then
+            RELEASE_BRANCH=main
+          elif git merge-base --is-ancestor "$TAG_SHA" refs/remotes/origin/qa; then
+            RELEASE_BRANCH=qa
+          else
+            echo "release tag ${GITHUB_REF_NAME} must be contained in origin/qa or origin/main" >&2
+            exit 1
+          fi
+          echo "release_branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
+        id: release-source
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           registry: ghcr.io
