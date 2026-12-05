@@ -1,0 +1,114 @@
+name: codetective
+description: Scan a pull request with codetective and publish one sticky review comment
+author: Eng-Elias
+branding:
+  icon: search
+  color: blue
+
+inputs:
+  token:
+    description: GitHub token used to publish the sticky PR comment
+    required: false
+    default: ${{ github.token }}
+  version:
+    description: codetective release version to install
+    required: false
+    default: v0.3.3
+  scanners:
+    description: Comma-separated scanner selection; empty means all enabled scanners
+    required: false
+    default: ""
+  fail_on:
+    description: Severity threshold that makes the scan exit 1 (critical, high, medium, low, info, never)
+    required: false
+    default: high
+  base:
+    description: Base ref or SHA for diff-scoped scans; defaults to the pull request base SHA
+    required: false
+    default: ""
+  head:
+    description: Head ref or SHA for diff-scoped scans; defaults to the pull request head SHA
+    required: false
+    default: ""
+  format:
+    description: Report format written to report_path (markdown, json, or sarif)
+    required: false
+    default: markdown
+  publish:
+    description: Publish the sticky PR comment when running for a pull request
+    required: false
+    default: "true"
+  annotations:
+    description: Post batched inline review comments on diff lines (true/false); empty uses config/default
+    required: false
+    default: ""
+  sarif_upload:
+    description: Upload normalized SARIF to GitHub code scanning (auto/never/always); empty uses config/default
+    required: false
+    default: ""
+  check_name:
+    description: Publish a commit status with this context/name; empty disables commit statuses
+    required: false
+    default: ""
+  full_scan:
+    description: Scan the full repository instead of diff-scoping to the pull request
+    required: false
+    default: "false"
+  path:
+    description: Repository path to scan
+    required: false
+    default: .
+
+outputs:
+  findings_count:
+    description: Number of normalized findings
+    value: ${{ steps.scan.outputs.findings_count }}
+  sarif_path:
+    description: Path to the normalized SARIF report
+    value: ${{ steps.scan.outputs.sarif_path }}
+  exit_code:
+    description: codetective process exit code
+    value: ${{ steps.scan.outputs.exit_code }}
+  report_path:
+    description: Path to the report in the requested format
+    value: ${{ steps.scan.outputs.report_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install codetective
+      shell: bash
+      env:
+        CODETECTIVE_VERSION: ${{ inputs.version }}
+      run: bash "${{ github.action_path }}/action/install-codetective.sh"
+
+    - name: Install pinned scanners
+      shell: bash
+      env:
+        INPUT_SCANNERS: ${{ inputs.scanners }}
+      run: |
+        if [ -n "$INPUT_SCANNERS" ]; then
+          codetective install-scanners --scanners "$INPUT_SCANNERS"
+        else
+          codetective install-scanners
+        fi
+
+    - name: Scan repository
+      id: scan
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.token }}
+        INPUT_SCANNERS: ${{ inputs.scanners }}
+        INPUT_FAIL_ON: ${{ inputs.fail_on }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_PUBLISH: ${{ inputs.publish }}
+        INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+        INPUT_SARIF_UPLOAD: ${{ inputs.sarif_upload }}
+        INPUT_CHECK_NAME: ${{ inputs.check_name }}
+        INPUT_FULL_SCAN: ${{ inputs.full_scan }}
+        INPUT_PATH: ${{ inputs.path }}
+        EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: bash "${{ github.action_path }}/action/run-scan.sh"

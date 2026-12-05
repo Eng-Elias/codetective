@@ -1,0 +1,73 @@
+name: ci
+
+on:
+  push:
+    branches: [dev, qa, main]
+  pull_request:
+    branches: [dev, qa, main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: "1.26.0"
+          cache: false
+      - name: install scanners (pinned, see packaging/tools.lock)
+        run: |
+          mkdir -p .codetective/bin /tmp/codetective-tools
+          OPENGREP_VERSION=$(awk '$1 == "opengrep" { print $2 }' packaging/tools.lock)
+          TRIVY_VERSION=$(awk '$1 == "trivy" { print $2 }' packaging/tools.lock)
+          ZIZMOR_VERSION=$(awk '$1 == "zizmor" { print $2 }' packaging/tools.lock)
+          OPENGREP_SHA=$(awk '$1 == "opengrep" { print $3 }' packaging/tools.lock)
+          TRIVY_SHA=$(awk '$1 == "trivy" { print $3 }' packaging/tools.lock)
+          ZIZMOR_SHA=$(awk '$1 == "zizmor" { print $3 }' packaging/tools.lock)
+          cd /tmp/codetective-tools
+          curl -fLsS -o opengrep.download \
+            "https://github.com/opengrep/opengrep/releases/download/${OPENGREP_VERSION}/opengrep_linux_x86"
+          echo "${OPENGREP_SHA}  opengrep.download" | sha256sum -c -
+          install -m 0755 opengrep.download "$GITHUB_WORKSPACE/.codetective/bin/opengrep"
+          TRIVY_ASSET="trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz"
+          curl -fLsS -o trivy.download \
+            "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/${TRIVY_ASSET}"
+          echo "${TRIVY_SHA}  trivy.download" | sha256sum -c -
+          tar -xzf trivy.download -C "$GITHUB_WORKSPACE/.codetective/bin" trivy
+          curl -fLsS -o zizmor.download \
+            "https://github.com/zizmorcore/zizmor/releases/download/${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${ZIZMOR_SHA}  zizmor.download" | sha256sum -c -
+          tar -xzf zizmor.download -C "$GITHUB_WORKSPACE/.codetective/bin" zizmor
+          chmod +x "$GITHUB_WORKSPACE/.codetective/bin"/*
+          ls -la "$GITHUB_WORKSPACE/.codetective/bin/"
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test ./...
+      - name: scan smoke test (own repo)
+        run: |
+          go build -o bin/codetective ./cmd/codetective
+          ./bin/codetective scan . --scanners opengrep
+
+  docker-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: "1.26.0"
+          cache: false
+      - name: build codetective binary
+        run: go build -o codetective ./cmd/codetective
+      - name: build image
+        run: docker build -f packaging/Dockerfile -t codetective:ci .
+      - name: verify baked-in scanners
+        run: |
+          docker run --rm codetective:ci list-scanners
+          docker run --rm -v "$PWD:/scan" codetective:ci scan /scan/e2e/fixtures/vulnapp --scanners opengrep --fail-on never --full-scan >/dev/null

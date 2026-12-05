@@ -1,0 +1,24 @@
+// Docker-based Jenkins example. v0.3 scans and gates on Jenkins;
+// PR publishing is GitHub-only until v0.5.
+pipeline {
+  agent any
+
+  environment {
+    TRIVY_CACHE_VOLUME = 'codetective-trivy-cache'
+    CODETECTIVE_IMAGE = 'ghcr.io/eng-elias/codetective:v0.3.3'
+  }
+
+  stages {
+    stage('codetective') {
+      steps {
+        sh '''
+          docker run --rm \
+            -v "$WORKSPACE:/scan" \
+            -v "$TRIVY_CACHE_VOLUME:/cache/trivy" \
+            "$CODETECTIVE_IMAGE" \
+            scan /scan --full-scan --fail-on high
+        '''
+      }
+    }
+  }
+}

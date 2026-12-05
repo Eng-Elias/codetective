@@ -1,0 +1,1 @@
+{"runs": [{"tool": {"driver": {"name": "zizmor", "rules": [{"id": "zizmor/artipacked", "defaultConfiguration": {"level": "warning"}}]}}, "results": [{"ruleId": "zizmor/artipacked", "message": {"text": "cred persistence"}, "locations": [{"physicalLocation": {"artifactLocation": {"uri": ".github/workflows/ci.yml"}, "region": {"startLine": 10}}}], "level": "warning"}]}]}
