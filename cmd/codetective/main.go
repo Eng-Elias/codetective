@@ -68,7 +68,8 @@ func scanCmd() *cobra.Command {
 	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode, checkName string
 	var apiKeyEnv string
 	var prNumber, maxLLMCalls, maxLLMTokens int
-	var fullScan, verbose, dryRun, annotationsEnabled bool
+	var fullScan, verbose, dryRun, annotationsEnabled, aiReview bool
+	var skillsSel string
 	cmd := &cobra.Command{
 		Use:   "scan [path]",
 		Short: "Scan a repo: scanners -> normalize -> dedup -> report",
@@ -121,6 +122,14 @@ func scanCmd() *cobra.Command {
 			}
 			if err := cfg.ValidateLLM(); err != nil {
 				return err
+			}
+			if aiReview {
+				if base == "" {
+					return fmt.Errorf("--ai-review reviews the PR diff — pass --base <ref> (or set it in CI)")
+				}
+				if fullScan {
+					return fmt.Errorf("--ai-review is diff-scoped and incompatible with --full-scan")
+				}
 			}
 
 			if publishProvider != "" && publishProvider != "github" {
@@ -260,6 +269,25 @@ func scanCmd() *cobra.Command {
 				}
 			}
 
+			// AI review agent: diff-aware findings from the llm: config
+			if aiReview {
+				aiRes, err := runAIReview(cmd.Context(), cfg, repoRoot, base, head, diffMap, skillsSel, verbose)
+				if err != nil {
+					return err
+				}
+				aiFindings := cfg.FilterPaths(aiRes.Findings)
+				merged = model.Dedupe(append(merged, aiFindings...))
+				if diffMap != nil {
+					merged = diff.FilterFindings(merged, diffMap, cfg.Diff.ContextLines)
+				}
+				if verbose {
+					fmt.Fprintf(os.Stderr, "▸ %s\n", aiRes.String())
+					for _, w := range aiRes.Warnings {
+						fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
+					}
+				}
+			}
+
 			scope := "full"
 			if diffMap != nil {
 				scope = "added"
@@ -302,6 +330,8 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&apiKeyEnv, "api-key-env", "", "env var holding the LLM API key (AI layer; overrides llm.api_key_env)")
 	cmd.Flags().IntVar(&maxLLMCalls, "max-llm-calls", 0, "cap total LLM calls this scan (AI layer; overrides llm.max_calls)")
 	cmd.Flags().IntVar(&maxLLMTokens, "max-llm-tokens", 0, "cap total LLM tokens this scan (AI layer; overrides llm.max_total_tokens)")
+	cmd.Flags().BoolVar(&aiReview, "ai-review", false, "run the AI review agent over the diff (requires --base and llm: config)")
+	cmd.Flags().StringVar(&skillsSel, "skills", "", "AI review personas, comma-separated (default: all — security,performance,correctness,style)")
 	return cmd
 }
 
