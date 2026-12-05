@@ -98,7 +98,8 @@ func inDiff(f model.Finding, diffMap diff.Map) bool {
 
 func commentBody(f model.Finding) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**%s** %s", strings.ToUpper(string(f.Severity)), f.Message)
+	// Triage-composed comment wins over the raw scanner message.
+	fmt.Fprintf(&b, "**%s** %s", strings.ToUpper(string(f.Severity)), f.UserMessage())
 	if len(f.RuleIDs) > 0 {
 		fmt.Fprintf(&b, "\n\n<sub>rules: `%s`", strings.Join(f.RuleIDs, "`, `"))
 		if len(f.Scanners) > 0 {

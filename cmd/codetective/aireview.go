@@ -7,8 +7,10 @@ import (
 
 	"github.com/Eng-Elias/codetective/internal/ai"
 	"github.com/Eng-Elias/codetective/internal/ai/review"
+	"github.com/Eng-Elias/codetective/internal/ai/triage"
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
+	"github.com/Eng-Elias/codetective/internal/model"
 )
 
 // aiReviewDiffContext is the -U<n> context for the review diff — wider
@@ -66,4 +68,35 @@ func runAIReview(ctx context.Context, cfg *config.Config, repoRoot, base, head s
 		return nil, err
 	}
 	return res, nil
+}
+
+// runTriage executes the report reviewer over the merged finding set.
+// Verdicts are applied onto the returned slice; unreviewed findings
+// (budget/parse failures) stay visible — triage never hides what it
+// didn't see.
+func runTriage(ctx context.Context, cfg *config.Config, repoRoot string, findings []model.Finding, verbose bool) (*triage.Result, error) {
+	settings := llmSettings(cfg.LLM)
+	settings.UsageLog = nil
+	if verbose {
+		settings.UsageLog = os.Stderr
+	}
+	client, err := ai.NewClient(settings)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.LLM.ModelFor("triage") == "" {
+		return nil, fmt.Errorf("llm model not configured: set llm.model or llm.agents.triage.model")
+	}
+	logf := func(string, ...any) {}
+	if verbose {
+		logf = func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, "  "+format+"\n", args...)
+		}
+	}
+	return triage.Triage(ctx, triage.Options{
+		Client:   client,
+		RepoRoot: repoRoot,
+		Findings: findings,
+		Logf:     logf,
+	})
 }

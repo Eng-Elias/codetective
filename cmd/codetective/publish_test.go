@@ -37,7 +37,7 @@ func TestWriteOutputAndPublishPermissionErrorDegrades(t *testing.T) {
 		ScanID:     "scan123",
 		APIBaseURL: server.URL,
 	}
-	if err := writeOutputAndPublish(context.Background(), nil, cfg, outputMeta{RepoRoot: "."}, opts, nil); err != nil {
+	if err := writeOutputAndPublish(context.Background(), nil, nil, cfg, outputMeta{RepoRoot: "."}, opts, nil); err != nil {
 		t.Fatalf("permission failure should degrade without failing the scan: %v", err)
 	}
 }
@@ -70,7 +70,7 @@ func TestSARIFUploadFailureDoesNotFailScan(t *testing.T) {
 		},
 		Mode: "update", Version: "test", ScanID: "scan123", APIBaseURL: server.URL,
 	}
-	if err := writeOutputAndPublish(context.Background(), nil, cfg, outputMeta{RepoRoot: "."}, opts, nil); err != nil {
+	if err := writeOutputAndPublish(context.Background(), nil, nil, cfg, outputMeta{RepoRoot: "."}, opts, nil); err != nil {
 		t.Fatalf("SARIF upload failure should degrade without failing the scan: %v", err)
 	}
 }
@@ -108,7 +108,7 @@ func TestSuccessfulSARIFUploadSuppressesDuplicateReviewAnnotations(t *testing.T)
 	}
 	findings := []model.Finding{{Path: "app.py", Line: 2, Severity: model.SeverityHigh, Message: "in diff"}}
 	diffMap := diff.Map{"app.py": {{Start: 1, End: 3}}}
-	if err := writeOutputAndPublish(context.Background(), findings, cfg, outputMeta{RepoRoot: "."}, opts, diffMap); err != nil {
+	if err := writeOutputAndPublish(context.Background(), findings, findings, cfg, outputMeta{RepoRoot: "."}, opts, diffMap); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	if reviewPosts != 0 {
@@ -149,7 +149,7 @@ func TestFailedSARIFUploadFallsBackToReviewAnnotations(t *testing.T) {
 	}
 	findings := []model.Finding{{Path: "app.py", Line: 2, Severity: model.SeverityHigh, Message: "in diff"}}
 	diffMap := diff.Map{"app.py": {{Start: 1, End: 3}}}
-	if err := writeOutputAndPublish(context.Background(), findings, cfg, outputMeta{RepoRoot: "."}, opts, diffMap); err != nil {
+	if err := writeOutputAndPublish(context.Background(), findings, findings, cfg, outputMeta{RepoRoot: "."}, opts, diffMap); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	if reviewPosts != 1 {

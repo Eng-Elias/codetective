@@ -12,6 +12,12 @@ import (
 type Meta struct {
 	Target string // e.g. branch or repo label
 	Scope  string // "added" (diff-scoped) or "full"
+	// Narrative is the AI triage "what matters" summary (v0.4); empty
+	// when triage is off or unavailable.
+	Narrative string
+	// ShowDropped appends the triage-dropped findings section (the
+	// --show-dropped audit view). Dropped findings are always in JSON.
+	ShowDropped bool
 }
 
 // category display order + labels, mirroring the research report style.
@@ -36,7 +42,23 @@ var severities = []model.Severity{
 // Markdown renders findings as the human report. Output is fully
 // deterministic (findings arrive pre-sorted; sections iterate fixed
 // category order) so snapshot tests and PR-comment diffs stay clean.
+//
+// With AI triage verdicts present, findings partition three ways:
+// visible (keep + unreviewed) in category sections, unsure in a
+// "possibly relevant" tier, and drop hidden unless meta.ShowDropped.
 func Markdown(findings []model.Finding, meta Meta) string {
+	var visible, unsure, dropped []model.Finding
+	for _, f := range findings {
+		switch {
+		case f.Dropped():
+			dropped = append(dropped, f)
+		case f.Unsure():
+			unsure = append(unsure, f)
+		default:
+			visible = append(visible, f)
+		}
+	}
+
 	var b strings.Builder
 	b.WriteString("## 🔍 Scan Report\n\n")
 
@@ -48,12 +70,21 @@ func Markdown(findings []model.Finding, meta Meta) string {
 	if scope == "" {
 		scope = "full"
 	}
-	fmt.Fprintf(&b, "**Target:** `%s` · **Scope:** %s · **Findings:** %d\n\n", target, scope, len(findings))
+	findingCount := len(visible) + len(unsure)
+	header := fmt.Sprintf("**Target:** `%s` · **Scope:** %s · **Findings:** %d", target, scope, findingCount)
+	if len(dropped) > 0 {
+		header += fmt.Sprintf(" · %d set aside by AI review", len(dropped))
+	}
+	b.WriteString(header + "\n\n")
 
-	// counts by category x severity
+	if meta.Narrative != "" {
+		fmt.Fprintf(&b, "> **What matters:** %s\n\n", meta.Narrative)
+	}
+
+	// counts by category x severity — over visible + unsure only
 	counts := map[model.Category]map[model.Severity]int{}
 	byCat := map[model.Category][]model.Finding{}
-	for _, f := range findings {
+	for _, f := range append(append([]model.Finding{}, visible...), unsure...) {
 		if counts[f.Category] == nil {
 			counts[f.Category] = map[model.Severity]int{}
 		}
@@ -75,22 +106,62 @@ func Markdown(findings []model.Finding, meta Meta) string {
 	}
 	b.WriteString("\n")
 
-	if len(findings) == 0 {
-		b.WriteString("✅ No findings.\n")
-		return b.String()
+	if findingCount == 0 {
+		if len(dropped) > 0 {
+			fmt.Fprintf(&b, "✅ No actionable findings — %d candidate(s) reviewed and set aside.\n", len(dropped))
+		} else {
+			b.WriteString("✅ No findings.\n")
+		}
+	} else {
+		// collapsible per-category sections (visible only)
+		for _, c := range categoryOrder {
+			var fs []model.Finding
+			for _, f := range byCat[c.cat] {
+				if !f.Unsure() {
+					fs = append(fs, f)
+				}
+			}
+			if len(fs) == 0 {
+				continue
+			}
+			fmt.Fprintf(&b, "<details open>\n<summary><b>%s %s (%d)</b></summary>\n\n", c.icon, c.label, len(fs))
+			for _, f := range fs {
+				writeFinding(&b, f)
+			}
+			b.WriteString("</details>\n\n")
+		}
+
+		// "possibly relevant" tier — low-confidence drops stay visible
+		if len(unsure) > 0 {
+			fmt.Fprintf(&b, "<details>\n<summary><b>🤔 Possibly relevant (%d)</b> — low-confidence, verify before acting</summary>\n\n", len(unsure))
+			for _, f := range unsure {
+				writeFinding(&b, f)
+				if f.Verdict != nil && f.Verdict.Rationale != "" {
+					fmt.Fprintf(&b, "  <sub>triage: %s</sub>\n", f.Verdict.Rationale)
+				}
+			}
+			b.WriteString("</details>\n\n")
+		}
 	}
 
-	// collapsible per-category sections
-	for _, c := range categoryOrder {
-		fs, ok := byCat[c.cat]
-		if !ok {
-			continue
-		}
-		fmt.Fprintf(&b, "<details open>\n<summary><b>%s %s (%d)</b></summary>\n\n", c.icon, c.label, len(fs))
-		for _, f := range fs {
+	// audit view — dropped findings with rationale
+	if meta.ShowDropped && len(dropped) > 0 {
+		fmt.Fprintf(&b, "<details>\n<summary><b>🚫 Set aside by AI review (%d)</b></summary>\n\n", len(dropped))
+		for _, f := range dropped {
 			writeFinding(&b, f)
+			if f.Verdict != nil {
+				var meta []string
+				if f.Verdict.Rationale != "" {
+					meta = append(meta, "why: "+f.Verdict.Rationale)
+				}
+				meta = append(meta, fmt.Sprintf("confidence: %.0f%%", f.Verdict.Confidence*100))
+				if f.Verdict.Model != "" {
+					meta = append(meta, "model: "+f.Verdict.Model)
+				}
+				fmt.Fprintf(&b, "  <sub>%s</sub>\n", strings.Join(meta, " · "))
+			}
 		}
-		b.WriteString("</details>\n\n")
+		b.WriteString("</details>\n")
 	}
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
@@ -103,8 +174,9 @@ func writeFinding(b *strings.Builder, f model.Finding) {
 	if loc == "" {
 		loc = "(repository)"
 	}
-	// one-line summary for the bullet; multiline detail stays indented
-	msg := strings.TrimSpace(f.Message)
+	// one-line summary for the bullet; multiline detail stays indented.
+	// Triage-composed comments take precedence over raw scanner text.
+	msg := strings.TrimSpace(f.UserMessage())
 	firstLine := msg
 	if i := strings.IndexByte(msg, '\n'); i >= 0 {
 		firstLine = msg[:i]

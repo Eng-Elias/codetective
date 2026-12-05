@@ -21,6 +21,71 @@ type Finding struct {
 	Message     string   `json:"message"`
 	Scanners    []string `json:"scanners"` // provenance, merged on dedup
 	Snippet     string   `json:"snippet,omitempty"`
+	// Verdict is the AI triage reviewer's decision (v0.4). nil means the
+	// finding was never triaged (triage off, or its batch failed/budget
+	// cut) — unreviewed findings stay visible; the AI layer can hide
+	// noise but never silently delete a deterministic finding.
+	Verdict *Verdict `json:"verdict,omitempty"`
+}
+
+// VerdictDecision is the triage outcome for one finding.
+type VerdictDecision string
+
+const (
+	// VerdictKeep — real, actionable; shown normally.
+	VerdictKeep VerdictDecision = "keep"
+	// VerdictDrop — false positive / noise; hidden from report+comment
+	// but retained in JSON and the --show-dropped view.
+	VerdictDrop VerdictDecision = "drop"
+	// VerdictUnsure — low-confidence drop; shown in the "possibly
+	// relevant" tier rather than hidden.
+	VerdictUnsure VerdictDecision = "unsure"
+)
+
+// Verdict records one triage decision plus its audit trail.
+type Verdict struct {
+	Decision         VerdictDecision `json:"decision"`
+	Confidence       float64         `json:"confidence"`                  // 0..1 self-reported
+	Rationale        string          `json:"rationale,omitempty"`         // why keep/drop/unsure
+	Severity         *Severity       `json:"severity,omitempty"`          // re-scored severity; nil = unchanged
+	SuggestedComment string          `json:"suggested_comment,omitempty"` // final user-facing text
+	Model            string          `json:"model,omitempty"`             // model that served the verdict
+	PromptHash       string          `json:"prompt_hash,omitempty"`       // sha256 of the batch prompt, for audit
+}
+
+// Dropped reports whether triage set this finding aside.
+func (f Finding) Dropped() bool {
+	return f.Verdict != nil && f.Verdict.Decision == VerdictDrop
+}
+
+// Unsure reports whether triage marked this "possibly relevant".
+func (f Finding) Unsure() bool {
+	return f.Verdict != nil && f.Verdict.Decision == VerdictUnsure
+}
+
+// Visible reports whether the finding appears in report/comment/SARIF.
+// Everything except an explicit drop is visible — including unreviewed.
+func (f Finding) Visible() bool { return !f.Dropped() }
+
+// VisibleFindings filters to findings that belong in user-facing
+// output. Untriaged findings (Verdict nil) pass through.
+func VisibleFindings(in []Finding) []Finding {
+	out := make([]Finding, 0, len(in))
+	for _, f := range in {
+		if f.Visible() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// UserMessage is the text shown to users: the triage-composed comment
+// when present, else the raw scanner/agent message.
+func (f Finding) UserMessage() string {
+	if f.Verdict != nil && f.Verdict.SuggestedComment != "" {
+		return f.Verdict.SuggestedComment
+	}
+	return f.Message
 }
 
 type Severity string
