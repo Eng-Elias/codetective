@@ -22,15 +22,17 @@ const anthropicDefaultMaxTokens = 4096
 type anthropicCompat struct {
 	baseURL   string
 	apiKey    string
+	sessionID string
 	transport *transport
 }
 
-func newAnthropicCompat(baseURL, apiKey string, timeout time.Duration, retries int) *anthropicCompat {
+func newAnthropicCompat(baseURL, apiKey string, timeout time.Duration, retries int, sessionID string) *anthropicCompat {
 	root := strings.TrimRight(baseURL, "/")
 	root = strings.TrimSuffix(root, "/v1")
 	return &anthropicCompat{
 		baseURL:   root,
 		apiKey:    apiKey,
+		sessionID: sessionID,
 		transport: newTransport("anthropic-compatible", timeout, retries, apiKey),
 	}
 }
@@ -58,6 +60,9 @@ func (a *anthropicCompat) headers() http.Header {
 	h := http.Header{}
 	h.Set("x-api-key", a.apiKey)
 	h.Set("anthropic-version", anthropicAPIVersion)
+	if a.sessionID != "" {
+		h.Set("x-opencode-session", a.sessionID)
+	}
 	return h
 }
 

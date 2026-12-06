@@ -26,6 +26,7 @@ type Config struct {
 	Diff       Diff       `yaml:"diff"`
 	Publish    Publish    `yaml:"publish"`
 	LLM        LLM        `yaml:"llm"`
+	Fix        Fix        `yaml:"fix"`
 	// Warnings collects non-fatal config issues (e.g. key-shaped values
 	// found in the file). Populated by Load; printed by callers.
 	Warnings []string `yaml:"-"`
@@ -44,6 +45,11 @@ type LLM struct {
 	TimeoutSec  int      `yaml:"timeout_sec"` // per-request timeout
 	MaxRetries  int      `yaml:"max_retries"` // retries on 429/5xx/transport errors
 
+	// SessionID is sent as the x-opencode-session header — required by
+	// OpenCode Go/Console gateways for routing + prompt-cache affinity.
+	// "auto" generates a stable per-run ID; a literal value is sent as-is.
+	SessionID string `yaml:"session_id"`
+
 	// Cost guardrails — per-scan budgets, 0 = unlimited.
 	MaxCalls       int `yaml:"max_calls"`        // total LLM calls per scan (--max-llm-calls overrides)
 	MaxTotalTokens int `yaml:"max_total_tokens"` // total tokens (prompt+completion) per scan
@@ -55,6 +61,7 @@ type LLM struct {
 type LLMAgents struct {
 	Review AgentLLM `yaml:"review"`
 	Triage AgentLLM `yaml:"triage"`
+	Fix    AgentLLM `yaml:"fix"`
 }
 
 // AgentLLM is the per-agent override block.
@@ -71,6 +78,8 @@ func (l LLM) ModelFor(agent string) string {
 		override = l.Agents.Review.Model
 	case "triage":
 		override = l.Agents.Triage.Model
+	case "fix":
+		override = l.Agents.Fix.Model
 	}
 	if override != "" {
 		return override
@@ -115,6 +124,14 @@ type Diff struct {
 type Publish struct {
 	Annotations bool   `yaml:"annotations"`  // batch inline review comments on diff lines
 	SARIFUpload string `yaml:"sarif_upload"` // auto|never|always
+}
+
+// Fix configures 'codetective fix' behavior.
+type Fix struct {
+	// TestCmd is an optional repo test command (e.g. "go test ./...")
+	// run after patches are applied; a non-zero exit warns that the
+	// fixes may have broken the build. Empty = skip verification.
+	TestCmd string `yaml:"test_cmd"`
 }
 
 const FileName = "codetective.yaml"
@@ -176,6 +193,9 @@ func (c *Config) ApplyEnv() {
 	}
 	if v := os.Getenv("CODETECTIVE_LLM_API_KEY_ENV"); v != "" {
 		c.LLM.APIKeyEnv = v
+	}
+	if v := os.Getenv("CODETECTIVE_LLM_SESSION_ID"); v != "" {
+		c.LLM.SessionID = v
 	}
 }
 
@@ -375,9 +395,18 @@ publish:
 #  max_retries: 2                # retries on 429/5xx only
 #  max_calls: 0                  # per-scan LLM call cap (0 = unlimited)
 #  max_total_tokens: 0           # per-scan token budget (0 = unlimited)
+#  session_id: ""                # x-opencode-session header (required by OpenCode Go/Console);
+#                                # "auto" = stable per-run ID, literal = sent as-is
 #  agents:                       # per-agent model overrides
 #    review:
 #      model: ""
 #    triage:
 #      model: ""
+#    fix:
+#      model: ""
+
+# fix: (v0.4 — 'codetective fix' local patch application)
+#fix:
+#  # repo test command run after applying patches; non-zero exit warns
+#  test_cmd: "go test ./..."
 `

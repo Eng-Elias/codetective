@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Eng-Elias/codetective/internal/diff"
@@ -118,5 +119,85 @@ func TestPublishReviewNoValidPositionsDoesNotCallAPI(t *testing.T) {
 	}
 	if calls != 0 || result.Posted != 0 || result.Skipped != 1 {
 		t.Fatalf("invalid positions should stay in summary without API call: calls=%d result=%+v", calls, result)
+	}
+}
+
+func findingWithFix(path string, line int, diff string) model.Finding {
+	return model.Finding{
+		Path: path, Line: line, Severity: model.SeverityHigh, Category: model.CategorySecurity,
+		Message: "sql injection", RuleIDs: []string{"r1"}, Scanners: []string{"s"},
+		SuggestedFix: &model.Fix{Diff: diff, Summary: "parameterize"},
+	}
+}
+
+func TestCommentBodySuggestionBlock(t *testing.T) {
+	// Single-line replacement at the commented line → native suggestion.
+	d := `--- a/app.py
++++ b/app.py
+@@ -4,3 +4,3 @@
+ ctx
+-bad()
++good()
+ ctx2
+`
+	body := commentBody(findingWithFix("app.py", 5, d))
+	if !strings.Contains(body, "```suggestion\ngood()\n```") {
+		t.Fatalf("expected suggestion block, got:\n%s", body)
+	}
+}
+
+func TestCommentBodyDetailsFallback(t *testing.T) {
+	// Multi-line/contextual hunk can't be a single-line suggestion.
+	d := `--- a/app.py
++++ b/app.py
+@@ -4,5 +4,5 @@
+ ctx
+-bad()
++good()
+ ctx2
+-more
++less
+`
+	body := commentBody(findingWithFix("app.py", 5, d))
+	if !strings.Contains(body, "<details><summary>Suggested fix</summary>") || !strings.Contains(body, "```diff") {
+		t.Fatalf("expected details diff block, got:\n%s", body)
+	}
+	if strings.Contains(body, "```suggestion") {
+		t.Fatal("must not emit suggestion for multi-region patch")
+	}
+}
+
+func TestCommentBodyNoFixUnchanged(t *testing.T) {
+	f := model.Finding{Path: "a.py", Line: 1, Severity: model.SeverityLow, Message: "m"}
+	body := commentBody(f)
+	if strings.Contains(body, "suggestion") || strings.Contains(body, "Suggested fix") {
+		t.Fatalf("unexpected fix block: %s", body)
+	}
+}
+
+func TestSuggestionForLineRejectsWrongLine(t *testing.T) {
+	d := `--- a/app.py
++++ b/app.py
+@@ -4,3 +4,3 @@
+ ctx
+-bad()
++good()
+ ctx2
+`
+	// commented line is 6, patch removes line 5 → no suggestion
+	if _, ok := suggestionForLine(findingWithFix("app.py", 6, d), d); ok {
+		t.Fatal("should not suggest for non-removed line")
+	}
+	// insertion-only region (no '-') → no suggestion
+	d2 := `--- a/app.py
++++ b/app.py
+@@ -4,3 +4,4 @@
+ ctx
++inserted()
+ ctx2
+ ctx3
+`
+	if _, ok := suggestionForLine(findingWithFix("app.py", 5, d2), d2); ok {
+		t.Fatal("insertion is not a line replacement")
 	}
 }

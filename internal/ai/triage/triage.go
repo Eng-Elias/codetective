@@ -182,7 +182,9 @@ func Triage(ctx context.Context, opts Options) (*Result, error) {
 				if !ok {
 					continue
 				}
-				applyVerdict(&res.Findings[globalIdx], v, o.model, o.promptHash)
+				if w := applyVerdict(&res.Findings[globalIdx], v, o.model, o.promptHash); w != "" {
+					addWarn(w)
+				}
 			}
 		}
 	}

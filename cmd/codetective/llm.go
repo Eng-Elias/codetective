@@ -19,6 +19,7 @@ func llmSettings(l config.LLM) ai.Settings {
 	for name, m := range map[string]string{
 		"review": l.Agents.Review.Model,
 		"triage": l.Agents.Triage.Model,
+		"fix":    l.Agents.Fix.Model,
 	} {
 		if m != "" {
 			agents[name] = m
@@ -36,6 +37,7 @@ func llmSettings(l config.LLM) ai.Settings {
 		MaxRetries:  l.MaxRetries,
 		MaxCalls:    l.MaxCalls,
 		TokenBudget: int64(l.MaxTotalTokens),
+		SessionID:   l.SessionID,
 	}
 }
 

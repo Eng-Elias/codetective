@@ -49,7 +49,7 @@ func TestAnthropicCompleteRequestShape(t *testing.T) {
 		writeJSON(w, 200, cannedAnthropicResponse())
 	})
 
-	p := newAnthropicCompat(srv.URL, "sk-ant-test-key", 5*time.Second, 0)
+	p := newAnthropicCompat(srv.URL, "sk-ant-test-key", 5*time.Second, 0, "")
 	temp := 0.0
 	resp, err := p.Complete(context.Background(), Request{
 		Model: "claude-sonnet-4-5",
@@ -110,7 +110,7 @@ func TestAnthropicMaxTokensRequiredFallback(t *testing.T) {
 	srv, got := anthropicServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, cannedAnthropicResponse())
 	})
-	p := newAnthropicCompat(srv.URL, "k", 5*time.Second, 0)
+	p := newAnthropicCompat(srv.URL, "k", 5*time.Second, 0, "")
 	_, err := p.Complete(context.Background(), Request{
 		Model:    "claude-sonnet-4-5",
 		Messages: []Message{{Role: RoleUser, Content: "hi"}},
@@ -136,7 +136,7 @@ func TestAnthropicToolUseRoundTrip(t *testing.T) {
 			"usage": map[string]any{"input_tokens": 5, "output_tokens": 3},
 		})
 	})
-	p := newAnthropicCompat(srv.URL, "k", 5*time.Second, 0)
+	p := newAnthropicCompat(srv.URL, "k", 5*time.Second, 0, "")
 	resp, err := p.Complete(context.Background(), Request{
 		Model: "claude-sonnet-4-5",
 		Messages: []Message{
@@ -203,7 +203,7 @@ func TestAnthropicConsecutiveRolesMerge(t *testing.T) {
 	srv, got := anthropicServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, cannedAnthropicResponse())
 	})
-	p := newAnthropicCompat(srv.URL, "k", 5*time.Second, 0)
+	p := newAnthropicCompat(srv.URL, "k", 5*time.Second, 0, "")
 	_, err := p.Complete(context.Background(), Request{
 		Model: "m",
 		Messages: []Message{
@@ -240,7 +240,7 @@ func TestAnthropicListModels(t *testing.T) {
 		}
 		writeJSON(w, 200, cannedAnthropicResponse())
 	})
-	p := newAnthropicCompat(srv.URL+"/v1", "k", 5*time.Second, 0)
+	p := newAnthropicCompat(srv.URL+"/v1", "k", 5*time.Second, 0, "")
 	models, err := p.ListModels(context.Background())
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
@@ -258,7 +258,7 @@ func TestAnthropicBaseURLV1Normalized(t *testing.T) {
 	srv, got := anthropicServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, cannedAnthropicResponse())
 	})
-	p := newAnthropicCompat(srv.URL+"/v1", "k", 5*time.Second, 0)
+	p := newAnthropicCompat(srv.URL+"/v1", "k", 5*time.Second, 0, "")
 	_, err := p.Complete(context.Background(), Request{
 		Model:    "m",
 		Messages: []Message{{Role: RoleUser, Content: "hi"}},

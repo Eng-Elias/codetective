@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io"
 	"os"
@@ -39,6 +40,11 @@ type Settings struct {
 
 	Model       string            // default model
 	AgentModels map[string]string // per-agent overrides: "review" → model, ...
+
+	// SessionID is sent as x-opencode-session (required by OpenCode Go /
+	// Console gateways). "auto" resolves to a generated per-run ID in
+	// normalize(); empty sends no header.
+	SessionID string
 
 	Temperature *float64 // nil = provider default (param omitted)
 	MaxTokens   int      // per-call output cap; 0 = provider default
@@ -138,7 +144,21 @@ func (s Settings) normalize() (Settings, error) {
 	if s.TokenBudget < 0 {
 		s.TokenBudget = 0
 	}
+	s.SessionID = strings.TrimSpace(s.SessionID)
+	if s.SessionID == "auto" {
+		s.SessionID = newSessionID()
+	}
 	return s, nil
+}
+
+// newSessionID generates a stable-per-process session identifier for
+// gateways that require x-opencode-session (OpenCode Go/Console).
+func newSessionID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("codetective-%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("codetective-%d-%x", time.Now().Unix(), b[:])
 }
 
 // apiKey resolves the effective credential: explicit key first, then the

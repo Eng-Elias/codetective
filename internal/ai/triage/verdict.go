@@ -12,6 +12,7 @@ import (
 
 	"github.com/Eng-Elias/codetective/internal/ai"
 	"github.com/Eng-Elias/codetective/internal/model"
+	"github.com/Eng-Elias/codetective/internal/patch"
 )
 
 const triageSystem = `You are a senior engineer doing final triage on automated
@@ -35,10 +36,15 @@ Rules:
 - suggested_comment: for keep/unsure, write the FINAL inline comment —
   clear, specific, actionable, 1-3 sentences. Say what is wrong and why
   it matters; suggest the fix when obvious. Do not restate the rule ID.
+- fix: OPTIONAL unified diff that resolves the finding. Emit it only
+  when you can write a correct minimal patch from the code shown —
+  standard "@@ -a,b +c,d @@" hunks against the CURRENT file, repo-relative
+  paths (a/path b/path). Wrong-context diffs are worse than none: omit
+  when unsure. May cover only the finding's own file.
 - You may ONLY verdict the listed findings — never invent new ones.
 - Output ONLY a JSON object, no prose:
-  {"verdicts":[{"i":0,"decision":"keep","confidence":0.0,"severity":"high","rationale":"...","comment":"..."}]}
-  i = the finding's index. confidence 0..1. severity/comment optional.`
+  {"verdicts":[{"i":0,"decision":"keep","confidence":0.0,"severity":"high","rationale":"...","comment":"...","fix":"--- a/x.go\n+++ b/x.go\n@@ ..."}]}
+  i = the finding's index. confidence 0..1. severity/comment/fix optional.`
 
 // buildBatchPrompt renders one batch: system prompt + enriched user
 // message. Returns (system, user, promptHash).
@@ -161,6 +167,7 @@ type rawVerdict struct {
 	Severity   string  `json:"severity"`
 	Rationale  string  `json:"rationale"`
 	Comment    string  `json:"comment"`
+	Fix        string  `json:"fix"`
 }
 
 var validSeverities = map[string]bool{
@@ -246,8 +253,10 @@ func decodePrefix(s string) ([]rawVerdict, bool) {
 
 // applyVerdict writes one verdict onto a finding: decision (with the
 // low-confidence-drop → unsure mapping), severity re-score, composed
-// comment, and audit fields.
-func applyVerdict(f *model.Finding, v rawVerdict, servedModel, promptHash string) {
+// comment, optional fix patch, and audit fields. Returns a warning when
+// a proposed fix fails validation (kept out — bad diffs are worse than
+// none).
+func applyVerdict(f *model.Finding, v rawVerdict, servedModel, promptHash string) string {
 	decision := model.VerdictDecision(v.Decision)
 	conf := v.Confidence
 	if conf < 0 {
@@ -274,6 +283,18 @@ func applyVerdict(f *model.Finding, v rawVerdict, servedModel, promptHash string
 		f.Severity = sev
 	}
 	f.Verdict = verdict
+
+	warn := ""
+	if fx := strings.TrimSpace(v.Fix); fx != "" {
+		// A fix must parse as unified diff AND touch this finding's file —
+		// anything else is dropped with a warning, never applied blind.
+		if patch.ContainsPath(fx, f.Path) {
+			f.SuggestedFix = &model.Fix{Diff: fx, Summary: strings.TrimSpace(v.Rationale)}
+		} else {
+			warn = fmt.Sprintf("%s:%d: suggested fix rejected (unparseable diff or wrong file)", f.Path, f.Line)
+		}
+	}
+	return warn
 }
 
 // generateNarrative produces the "what matters" summary over kept

@@ -197,6 +197,9 @@ func writeFinding(b *strings.Builder, f model.Finding) {
 	if len(f.Scanners) > 0 {
 		meta = append(meta, "tools: "+strings.Join(f.Scanners, ", "))
 	}
+	if f.SuggestedFix != nil && strings.TrimSpace(f.SuggestedFix.Diff) != "" {
+		meta = append(meta, "fix: suggested")
+	}
 	if snip := strings.TrimSpace(f.Snippet); snip != "" {
 		snip = strings.ReplaceAll(snip, "\n", " ")
 		if len(snip) > 120 {

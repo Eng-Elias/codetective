@@ -49,11 +49,11 @@ func NewClient(s Settings) (*Client, error) {
 func buildProvider(s Settings, key string) Provider {
 	switch s.Provider {
 	case ProviderAnthropicCompat:
-		return newAnthropicCompat(s.BaseURL, key, s.Timeout, s.MaxRetries)
+		return newAnthropicCompat(s.BaseURL, key, s.Timeout, s.MaxRetries, s.SessionID)
 	case ProviderOllama:
-		return newOpenAICompat(ProviderOllama, s.BaseURL, key, s.Timeout, s.MaxRetries)
+		return newOpenAICompat(ProviderOllama, s.BaseURL, key, s.Timeout, s.MaxRetries, s.SessionID)
 	default:
-		return newOpenAICompat(ProviderOpenAICompat, s.BaseURL, key, s.Timeout, s.MaxRetries)
+		return newOpenAICompat(ProviderOpenAICompat, s.BaseURL, key, s.Timeout, s.MaxRetries, s.SessionID)
 	}
 }
 
@@ -166,7 +166,9 @@ type Meter struct {
 	provider  string
 }
 
-// beforeCall rejects the call when a budget is already exhausted.
+// beforeCall reserves one call slot when budgets allow. The increment
+// happens here (not in afterCall) so concurrent Complete calls can't
+// both slip past the cap — reservation is atomic with the check.
 func (m *Meter) beforeCall() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -176,6 +178,7 @@ func (m *Meter) beforeCall() error {
 	if m.maxTokens > 0 && m.tokens >= m.maxTokens {
 		return fmt.Errorf("%w: token budget %d reached", ErrBudgetExceeded, m.maxTokens)
 	}
+	m.calls++
 	return nil
 }
 
@@ -186,7 +189,6 @@ func (m *Meter) beforeCall() error {
 func (m *Meter) afterCall(rec callRecord) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.calls++
 	prompt, completion, total := rec.Usage.PromptTokens, rec.Usage.CompletionTokens, rec.Usage.TotalTokens
 	if total == 0 {
 		// Provider didn't report usage — estimate so budgets still bite.

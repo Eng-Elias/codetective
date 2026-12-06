@@ -9,6 +9,7 @@ import (
 
 	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
+	"github.com/Eng-Elias/codetective/internal/patch"
 	ghpublish "github.com/Eng-Elias/codetective/internal/publish/github"
 	gogithub "github.com/google/go-github/v93/github"
 )
@@ -107,7 +108,109 @@ func commentBody(f model.Finding) string {
 		}
 		fmt.Fprintf(&b, " · %s</sub>", f.Fingerprint)
 	}
+	if f.SuggestedFix != nil && strings.TrimSpace(f.SuggestedFix.Diff) != "" {
+		b.WriteString("\n\n")
+		b.WriteString(fixBlock(f))
+	}
 	return b.String()
+}
+
+// fixBlock renders the suggested patch for an inline comment. When the
+// patch replaces exactly the commented line, GitHub's native
+// ```suggestion syntax applies in one click; anything broader falls
+// back to a collapsible unified diff.
+func fixBlock(f model.Finding) string {
+	diff := strings.TrimSpace(f.SuggestedFix.Diff)
+	if sug, ok := suggestionForLine(f, diff); ok {
+		return "```suggestion\n" + sug + "\n```"
+	}
+	return "<details><summary>Suggested fix</summary>\n\n```diff\n" + diff + "\n```\n</details>"
+}
+
+// suggestionForLine extracts a GitHub-applicable suggestion: the patch
+// must touch only f.Path, contain a single change region, and that
+// region must remove exactly the commented line — anything else can't
+// be expressed as a single-line suggestion.
+func suggestionForLine(f model.Finding, diff string) (string, bool) {
+	if f.Line <= 0 {
+		return "", false
+	}
+	fps, err := patch.ParseUnified(diff)
+	if err != nil {
+		return "", false
+	}
+	var target *patch.FilePatch
+	for i := range fps {
+		if fps[i].Path() == f.Path {
+			if target != nil {
+				return "", false // multiple patches for same file — ambiguous
+			}
+			target = &fps[i]
+		}
+	}
+	if target == nil {
+		return "", false
+	}
+	for _, h := range target.Hunks {
+		// The commented line must fall inside this hunk's old range.
+		if f.Line < h.OldStart || f.Line >= h.OldStart+h.OldCount {
+			continue
+		}
+		// Walk the hunk tracking old-file line numbers (' ' and '-'
+		// consume old lines, '+' does not), splitting change regions at
+		// context lines.
+		type region struct {
+			startOld int
+			lines    []string
+		}
+		var regions []region
+		oldLn := h.OldStart
+		for i := 0; i < len(h.Lines); {
+			hl := h.Lines[i]
+			if hl == "" || hl[0] == ' ' {
+				oldLn++
+				i++
+				continue
+			}
+			r := region{startOld: oldLn}
+			for i < len(h.Lines) {
+				hl = h.Lines[i]
+				if hl == "" || hl[0] == ' ' {
+					break
+				}
+				r.lines = append(r.lines, hl)
+				if hl[0] == '-' {
+					oldLn++
+				}
+				i++
+			}
+			regions = append(regions, r)
+		}
+		if len(regions) != 1 {
+			return "", false
+		}
+		// The single region must remove exactly the commented line; its
+		// '+' lines become the suggestion body.
+		ln := regions[0].startOld
+		removed := 0
+		var repl []string
+		for _, hl := range regions[0].lines {
+			if hl[0] == '-' {
+				removed++
+				if ln != f.Line {
+					return "", false // removes a different line too
+				}
+				ln++
+			} else {
+				repl = append(repl, hl[1:])
+			}
+		}
+		if removed != 1 {
+			return "", false // pure insertion or multi-line removal
+		}
+		return strings.Join(repl, "\n"), true
+	}
+	return "", false
 }
 
 func validateTarget(t ghpublish.Target) error {

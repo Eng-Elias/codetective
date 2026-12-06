@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Eng-Elias/codetective/internal/model"
+	"github.com/Eng-Elias/codetective/internal/patch"
 )
 
 // outputContract is appended to every skill's system prompt — the shared
@@ -22,7 +23,8 @@ no markdown fences — of the form:
   "severity": "critical|high|medium|low|info",
   "category": "security|deps|secrets|iac|ci|quality|performance",
   "message": "what is wrong and why it matters",
-  "suggestion": "how to fix it (optional)"}]}
+  "suggestion": "how to fix it (optional)",
+  "fix": "unified diff fixing the issue (optional)"}]}
 
 Rules:
 - "path" is repo-relative, "/" separators, HEAD-side path.
@@ -33,7 +35,11 @@ Rules:
   during a security pass → "secrets").
 - An empty findings array {"findings": []} is a valid, expected outcome
   for clean code. Do not invent issues to look thorough.
-- "suggestion" should be concrete (a code change or command), not vague.`
+- "suggestion" should be concrete (a code change or command), not vague.
+- "fix" is a standard unified diff ("--- a/path", "+++ b/path",
+  "@@ -a,b +c,d @@" hunks) against the CURRENT file — emit only when you
+  can produce correct context lines; a wrong-context diff is worse than
+  none. Omit when unsure.`
 
 // rawFinding is the JSON shape the agent emits.
 type rawFinding struct {
@@ -43,6 +49,7 @@ type rawFinding struct {
 	Category   string `json:"category"`
 	Message    string `json:"message"`
 	Suggestion string `json:"suggestion"`
+	Fix        string `json:"fix"`
 }
 
 var validCategories = map[string]bool{
@@ -88,8 +95,12 @@ func (r rawFinding) toFinding(skill Skill) (model.Finding, error) {
 		RuleIDs:  []string{"ai-review:" + skill.ID},
 		Scanners: []string{"ai-review"},
 	}
-	if s := strings.TrimSpace(r.Suggestion); s != "" {
-		f.Snippet = s
+	sugg := strings.TrimSpace(r.Suggestion)
+	if sugg != "" {
+		f.Snippet = sugg
+	}
+	if fx := strings.TrimSpace(r.Fix); fx != "" && patch.ContainsPath(fx, f.Path) {
+		f.SuggestedFix = &model.Fix{Diff: fx, Summary: sugg}
 	}
 	return f, nil
 }

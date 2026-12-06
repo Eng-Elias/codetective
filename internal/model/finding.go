@@ -26,6 +26,19 @@ type Finding struct {
 	// cut) — unreviewed findings stay visible; the AI layer can hide
 	// noise but never silently delete a deterministic finding.
 	Verdict *Verdict `json:"verdict,omitempty"`
+	// SuggestedFix is an AI-proposed unified diff anchored to this
+	// finding (v0.4 round 4). Emitted inline by the review/triage
+	// agents when confident, gap-filled by internal/ai/fix, applied
+	// locally by 'codetective fix'. Always a recommendation — nothing
+	// is applied without explicit user action.
+	SuggestedFix *Fix `json:"suggested_fix,omitempty"`
+}
+
+// Fix is a suggested code change for one finding: a unified diff
+// fragment (repo-relative paths) plus a one-line rationale.
+type Fix struct {
+	Diff    string `json:"diff"`              // unified diff; may cover only part of a file
+	Summary string `json:"summary,omitempty"` // what the patch does and why
 }
 
 // VerdictDecision is the triage outcome for one finding.

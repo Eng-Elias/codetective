@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/Eng-Elias/codetective/internal/ai"
+	"github.com/Eng-Elias/codetective/internal/ai/fix"
 	"github.com/Eng-Elias/codetective/internal/ai/review"
 	"github.com/Eng-Elias/codetective/internal/ai/triage"
 	"github.com/Eng-Elias/codetective/internal/config"
@@ -68,6 +69,37 @@ func runAIReview(ctx context.Context, cfg *config.Config, repoRoot, base, head s
 		return nil, err
 	}
 	return res, nil
+}
+
+// runFixSuggest gap-fills SuggestedFix patches onto visible findings
+// that don't already carry one (review/triage may have emitted fixes
+// inline). Used by 'codetective fix' — scan leaves generation to the
+// agents' inline output to keep scan-time LLM cost down.
+func runFixSuggest(ctx context.Context, cfg *config.Config, repoRoot string, findings []model.Finding, verbose bool) (*fix.Result, error) {
+	settings := llmSettings(cfg.LLM)
+	settings.UsageLog = nil
+	if verbose {
+		settings.UsageLog = os.Stderr
+	}
+	client, err := ai.NewClient(settings)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.LLM.ModelFor("fix") == "" {
+		return nil, fmt.Errorf("llm model not configured: set llm.model or llm.agents.fix.model")
+	}
+	logf := func(string, ...any) {}
+	if verbose {
+		logf = func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, "  "+format+"\n", args...)
+		}
+	}
+	return fix.Suggest(ctx, fix.Options{
+		Client:   client,
+		RepoRoot: repoRoot,
+		Findings: findings,
+		Logf:     logf,
+	})
 }
 
 // runTriage executes the report reviewer over the merged finding set.

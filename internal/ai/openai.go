@@ -18,15 +18,17 @@ type openAICompat struct {
 	baseURL   string // normalized, includes the /v1-style path
 	apiKey    string
 	ollama    bool // enables the /api/tags models fallback for doctor
+	sessionID string
 	transport *transport
 }
 
-func newOpenAICompat(name, baseURL, apiKey string, timeout time.Duration, retries int) *openAICompat {
+func newOpenAICompat(name, baseURL, apiKey string, timeout time.Duration, retries int, sessionID string) *openAICompat {
 	base := strings.TrimRight(baseURL, "/")
 	return &openAICompat{
 		name:      name,
 		baseURL:   base,
 		apiKey:    apiKey,
+		sessionID: sessionID,
 		ollama:    name == "ollama",
 		transport: newTransport(name, timeout, retries, apiKey),
 	}
@@ -77,6 +79,9 @@ func (o *openAICompat) headers() http.Header {
 	h := http.Header{}
 	if o.apiKey != "" {
 		h.Set("Authorization", "Bearer "+o.apiKey)
+	}
+	if o.sessionID != "" {
+		h.Set("x-opencode-session", o.sessionID)
 	}
 	return h
 }

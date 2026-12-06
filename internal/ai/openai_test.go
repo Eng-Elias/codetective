@@ -14,17 +14,20 @@ import (
 func openAIServer(t *testing.T, respond func(w http.ResponseWriter, r *http.Request)) (*httptest.Server, *struct {
 	path    string
 	auth    string
+	session string
 	payload map[string]any
 }) {
 	t.Helper()
 	var got struct {
 		path    string
 		auth    string
+		session string
 		payload map[string]any
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.path = r.URL.Path
 		got.auth = r.Header.Get("Authorization")
+		got.session = r.Header.Get("x-opencode-session")
 		if r.Body != nil {
 			_ = json.NewDecoder(r.Body).Decode(&got.payload)
 		}
@@ -65,7 +68,7 @@ func TestOpenAICompleteRequestShape(t *testing.T) {
 		writeJSON(w, 200, cannedOpenAIResponse())
 	})
 
-	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "sk-test-secret-key-123", 5*time.Second, 0)
+	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "sk-test-secret-key-123", 5*time.Second, 0, "")
 	temp := 0.0
 	resp, err := p.Complete(context.Background(), Request{
 		Model: "gpt-5-mini",
@@ -145,7 +148,7 @@ func TestOpenAICompleteToolCalls(t *testing.T) {
 			"usage": map[string]any{"total_tokens": 5},
 		})
 	})
-	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "", 5*time.Second, 0)
+	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "", 5*time.Second, 0, "")
 	resp, err := p.Complete(context.Background(), Request{
 		Model:    "m",
 		Messages: []Message{{Role: RoleUser, Content: "find TODOs"}},
@@ -166,7 +169,7 @@ func TestOpenAIMessagesMapping(t *testing.T) {
 	srv, got := openAIServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, cannedOpenAIResponse())
 	})
-	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "", 5*time.Second, 0)
+	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "", 5*time.Second, 0, "")
 	_, err := p.Complete(context.Background(), Request{
 		Model: "m",
 		Messages: []Message{
@@ -199,7 +202,7 @@ func TestOpenAIMinimalParamsOmitted(t *testing.T) {
 	srv, got := openAIServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, cannedOpenAIResponse())
 	})
-	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "", 5*time.Second, 0)
+	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "", 5*time.Second, 0, "")
 	_, err := p.Complete(context.Background(), Request{
 		Model:    "m",
 		Messages: []Message{{Role: RoleUser, Content: "hi"}},
@@ -234,7 +237,7 @@ func TestOpenAIContentPartsArray(t *testing.T) {
 			}},
 		})
 	})
-	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "", 5*time.Second, 0)
+	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "", 5*time.Second, 0, "")
 	resp, err := p.Complete(context.Background(), Request{
 		Model:    "m",
 		Messages: []Message{{Role: RoleUser, Content: "hi"}},
@@ -255,7 +258,7 @@ func TestOpenAIListModels(t *testing.T) {
 		}
 		writeJSON(w, 200, cannedOpenAIResponse())
 	})
-	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "k", 5*time.Second, 0)
+	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "k", 5*time.Second, 0, "")
 	models, err := p.ListModels(context.Background())
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
@@ -283,7 +286,7 @@ func TestOllamaListModelsFallback(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	p := newOpenAICompat("ollama", srv.URL+"/v1", "", 5*time.Second, 0)
+	p := newOpenAICompat("ollama", srv.URL+"/v1", "", 5*time.Second, 0, "")
 	models, err := p.ListModels(context.Background())
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
@@ -292,3 +295,21 @@ func TestOllamaListModelsFallback(t *testing.T) {
 		t.Errorf("models = %v", models)
 	}
 }
+
+func TestOpenAISessionHeader(t *testing.T) {
+	srv, got := openAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, cannedOpenAIResponse())
+	})
+	p := newOpenAICompat("openai-compatible", srv.URL+"/v1", "k", 5*time.Second, 0, "ses_test_123")
+	_, err := p.Complete(context.Background(), Request{
+		Model:    "m",
+		Messages: []Message{{Role: RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if got.session != "ses_test_123" {
+		t.Fatalf("x-opencode-session = %q", got.session)
+	}
+}
+

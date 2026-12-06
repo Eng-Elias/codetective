@@ -59,7 +59,7 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd(), llmCmd())
+	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd(), llmCmd(), fixCmd())
 	return root
 }
 
@@ -86,11 +86,10 @@ func scanCmd() *cobra.Command {
 			repoRoot = absRoot
 
 			// config precedence: flag > env > file > default
-			cfg, err := config.Load(repoRoot)
+			cfg, err := loadRepoConfig(repoRoot, apiKeyEnv, maxLLMCalls, maxLLMTokens, cmd.Flags().Changed)
 			if err != nil {
-				return fmt.Errorf("config: %w", err)
+				return err
 			}
-			cfg.ApplyEnv()
 			cfg.ApplyFlags(format, failOn)
 			if outputPath != "" {
 				cfg.Report.Output = outputPath
@@ -101,44 +100,14 @@ func scanCmd() *cobra.Command {
 			if cmd.Flags().Changed("annotations") {
 				cfg.Publish.Annotations = annotationsEnabled
 			}
-			// AI-layer flag overrides (consumed by the v0.4 agents).
-			if cmd.Flags().Changed("api-key-env") {
-				cfg.LLM.APIKeyEnv = apiKeyEnv
-			}
-			if cmd.Flags().Changed("max-llm-calls") {
-				cfg.LLM.MaxCalls = maxLLMCalls
-			}
-			if cmd.Flags().Changed("max-llm-tokens") {
-				cfg.LLM.MaxTotalTokens = maxLLMTokens
-			}
-			for _, w := range cfg.Warnings {
-				fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
-			}
 			if err := cfg.ValidateFailOn(); err != nil {
 				return err
 			}
 			if err := cfg.ValidatePublish(); err != nil {
 				return err
 			}
-			if err := cfg.ValidateLLM(); err != nil {
+			if _, err := validateAIFlags(cfg, aiReview, fullScan, base, triageMode); err != nil {
 				return err
-			}
-			if aiReview {
-				if base == "" {
-					return fmt.Errorf("--ai-review reviews the PR diff — pass --base <ref> (or set it in CI)")
-				}
-				if fullScan {
-					return fmt.Errorf("--ai-review is diff-scoped and incompatible with --full-scan")
-				}
-			}
-			switch triageMode {
-			case "auto", "on", "off":
-			default:
-				return fmt.Errorf("--triage %q invalid — use auto|on|off", triageMode)
-			}
-			triageOn := triageMode == "on" || (triageMode == "auto" && cfg.LLM.Enabled())
-			if triageMode == "on" && !cfg.LLM.Enabled() {
-				return fmt.Errorf("--triage on needs the llm: config block — run 'codetective llm doctor'")
 			}
 
 			if publishProvider != "" && publishProvider != "github" {
@@ -194,146 +163,40 @@ func scanCmd() *cobra.Command {
 				}
 			}
 
-			sel, err := runners.Select(scannerSel, cfg.DisabledSet())
-			if err != nil {
-				return err
-			}
-			if len(sel) == 0 {
-				return fmt.Errorf("no scanners enabled")
-			}
-
-			rulesDirs, err := findRulesDirs(repoRoot)
-			if err != nil {
-				return err
-			}
-
-			// diff scoping: --base triggers it unless --full-scan
-			var diffMap diff.Map
-			var changedFiles []string
-			if base != "" && !fullScan {
-				diffMap, err = diff.ChangedLines(repoRoot, base, head)
-				if err != nil {
-					return err // infra error — exit 2
-				}
-				changedFiles = diffMap.Files()
-				if len(changedFiles) == 0 {
-					fmt.Fprintln(os.Stderr, "no changes in diff — nothing to scan")
-					if err := writeOutputAndPublish(cmd.Context(), nil, nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap); err != nil {
-						return err
-					}
-					publishCheck(nil)
-					return nil
-				}
-				if verbose {
-					fmt.Fprintf(os.Stderr, "▸ diff scope: %d file(s) changed\n", len(changedFiles))
-				}
-			}
-
-			names := make([]string, 0, len(sel))
-			for _, r := range sel {
-				names = append(names, r.Name())
-			}
-			if verbose {
-				fmt.Fprintf(os.Stderr, "▸ running %d scanner(s) in parallel: %s\n", len(sel), strings.Join(names, ", "))
-			}
-			outcomes := runners.RunAll(cmd.Context(), sel, runners.RunOpts{
-				RepoRoot:     repoRoot,
-				RulesDirs:    rulesDirs,
-				TimeoutSec:   cfg.Scanners.TimeoutSec,
-				ChangedFiles: changedFiles,
-				ScannerArgs:  cfg.Scanners.Args,
+			res, err := collectFindings(cmd.Context(), cfg, collectOpts{
+				RepoRoot: repoRoot, Base: base, Head: head, ScannerSel: scannerSel,
+				FullScan: fullScan, Verbose: verbose, AIReview: aiReview,
+				SkillsSel: skillsSel, TriageMode: triageMode,
+				APIKeyEnv: apiKeyEnv, MaxLLMCalls: maxLLMCalls, MaxLLMTokens: maxLLMTokens,
 			})
-
-			findings, warnings, ranOK, failed := runners.Summarize(outcomes)
-			for _, w := range warnings {
-				fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
+			if err != nil {
+				return err
 			}
-			if verbose {
-				for _, oc := range outcomes {
-					switch {
-					case oc.Skip != "":
-						fmt.Fprintf(os.Stderr, "  %s: skipped\n", oc.Runner)
-					case oc.Err != nil:
-						fmt.Fprintf(os.Stderr, "  %s: failed: %v\n", oc.Runner, oc.Err)
-					default:
-						fmt.Fprintf(os.Stderr, "  %s: %d findings (%s)\n", oc.Runner, len(oc.Findings), oc.SARIFPath)
-					}
-				}
-			}
-			// all-fail = infra error, exit 2 — partial results are fine
-			if ranOK == 0 && failed > 0 {
-				return fmt.Errorf("all scanners failed")
-			}
-
-			merged := model.Dedupe(findings)
-			merged = cfg.FilterPaths(merged)
-
-			// diff filter: keep only findings inside the diff
-			if diffMap != nil {
-				before := len(merged)
-				merged = diff.FilterFindings(merged, diffMap, cfg.Diff.ContextLines)
-				if verbose {
-					fmt.Fprintf(os.Stderr, "▸ diff filter: %d → %d findings (context_lines=%d)\n",
-						before, len(merged), cfg.Diff.ContextLines)
-				}
-			}
-
-			// AI review agent: diff-aware findings from the llm: config
-			if aiReview {
-				aiRes, err := runAIReview(cmd.Context(), cfg, repoRoot, base, head, diffMap, skillsSel, verbose)
-				if err != nil {
+			if res.EmptyDiff {
+				fmt.Fprintln(os.Stderr, "no changes in diff — nothing to scan")
+				if err := writeOutputAndPublish(cmd.Context(), nil, nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, res.DiffMap); err != nil {
 					return err
 				}
-				aiFindings := cfg.FilterPaths(aiRes.Findings)
-				merged = model.Dedupe(append(merged, aiFindings...))
-				if diffMap != nil {
-					merged = diff.FilterFindings(merged, diffMap, cfg.Diff.ContextLines)
-				}
-				if verbose {
-					fmt.Fprintf(os.Stderr, "▸ %s\n", aiRes.String())
-					for _, w := range aiRes.Warnings {
-						fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
-					}
-				}
+				publishCheck(nil)
+				return nil
 			}
-
-			// AI triage: verdicts on the full merged set (scanner + AI
-			// review). Dropped findings stay in JSON/--show-dropped but
-			// leave report, comment, SARIF, and the exit-code decision.
-			var triageNarrative string
-			if triageOn {
-				tres, err := runTriage(cmd.Context(), cfg, repoRoot, merged, verbose)
-				if err != nil {
-					return err
-				}
-				merged = tres.Findings
-				triageNarrative = tres.Narrative
-				if verbose {
-					fmt.Fprintf(os.Stderr, "▸ triage: %d/%d batches ok, %d unreviewed, narrative=%v\n",
-						tres.Completed, tres.Batches, tres.Unreviewed, triageNarrative != "")
-					for _, w := range tres.Warnings {
-						fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
-					}
-				}
-			}
-			visible := model.VisibleFindings(merged)
 
 			scope := "full"
-			if diffMap != nil {
+			if res.DiffMap != nil {
 				scope = "added"
 			}
-			if err := writeOutputAndPublish(cmd.Context(), merged, visible, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput, Narrative: triageNarrative, ShowDropped: showDropped}, publishOpts, diffMap); err != nil {
+			if err := writeOutputAndPublish(cmd.Context(), res.Merged, res.Visible, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput, Narrative: res.Narrative, ShowDropped: showDropped}, publishOpts, res.DiffMap); err != nil {
 				return err
 			}
 
-			shouldFail := cfg.ShouldFail(visible)
-			publishCheck(visible)
+			shouldFail := cfg.ShouldFail(res.Visible)
+			publishCheck(res.Visible)
 
 			// exit codes: 0 clean/below threshold, 1 findings >= fail_on
 			if shouldFail {
 				return &exitError{
 					code: 1,
-					msg:  fmt.Sprintf("codetective: %d finding(s) at or above fail_on=%s", len(visible), cfg.Thresholds.FailOn),
+					msg:  fmt.Sprintf("codetective: %d finding(s) at or above fail_on=%s", len(res.Visible), cfg.Thresholds.FailOn),
 				}
 			}
 			return nil
