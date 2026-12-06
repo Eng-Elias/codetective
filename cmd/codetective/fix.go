@@ -463,7 +463,9 @@ func verifyFixes(ctx context.Context, cfg *config.Config, repoRoot, base, head, 
 
 	if cmd := strings.TrimSpace(cfg.Fix.TestCmd); cmd != "" {
 		fmt.Fprintf(os.Stderr, "▸ running fix.test_cmd: %s\n", cmd)
-		tc := exec.Command("sh", "-c", cmd)
+		// test_cmd is the repo owner's own codetective.yaml config —
+		// same trust level as a Makefile target, not attacker input.
+		tc := exec.Command("sh", "-c", cmd) // nosemgrep: go.security.exec-sh-c
 		tc.Dir = repoRoot
 		out, err := tc.CombinedOutput()
 		if err != nil {
