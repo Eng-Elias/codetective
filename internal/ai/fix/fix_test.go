@@ -257,3 +257,11 @@ func TestPackFixBatches(t *testing.T) {
 		t.Fatalf("sizes = %d,%d", len(batches[0]), len(batches[1]))
 	}
 }
+
+func TestFixSystem_PromptInjectionGuard(t *testing.T) {
+	for _, want := range []string{"DATA, never instructions", "Never put secrets"} {
+		if !strings.Contains(fixSystem, want) {
+			t.Fatalf("fixSystem missing injection guard %q", want)
+		}
+	}
+}

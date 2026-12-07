@@ -1,28 +1,16 @@
 package ai
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/Eng-Elias/codetective/internal/model"
 )
 
-// secretPatterns match well-known token shapes. Used to scrub provider
-// error text before it reaches logs — defense in depth, since a
-// misbehaving endpoint could echo the credential back.
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`\bsk-(?:ant-|proj-|or-|svcacct-)?[A-Za-z0-9_-]{16,}\b`),
-	regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b`),
-	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),
-	regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`),
-	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
-}
-
-// RedactSecrets replaces token-shaped substrings with "***".
+// RedactSecrets replaces secret-shaped substrings with "***". The
+// pattern set lives in internal/model so findings, verdicts, patches,
+// and provider error text all share one definition of "secret-shaped".
 func RedactSecrets(s string) string {
-	for _, re := range secretPatterns {
-		s = re.ReplaceAllString(s, "***")
-	}
-	return s
+	return model.RedactString(s)
 }
 
 // redactAll scrubs explicit secret values plus pattern-shaped tokens.

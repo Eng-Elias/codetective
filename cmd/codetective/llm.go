@@ -41,6 +41,51 @@ func llmSettings(l config.LLM) ai.Settings {
 	}
 }
 
+// inCI reports whether we are running inside a CI environment where
+// codetective.yaml may come from an untrusted pull request.
+func inCI() bool {
+	return os.Getenv("GITHUB_ACTIONS") != "" ||
+		os.Getenv("GITHUB_EVENT_NAME") != "" ||
+		os.Getenv("GITHUB_REPOSITORY") != ""
+}
+
+// llmEndpointTrusted decides whether the configured LLM endpoint may
+// receive code and credentials. codetective.yaml is repo-controlled —
+// a pull request can rewrite llm.base_url (redirect every prompt AND
+// the Authorization header to an attacker) or llm.api_key_env (point
+// the "key" at GITHUB_TOKEN/AWS_*/any env var and ship it to the
+// provider as a Bearer token). Outside CI the checkout owner is
+// presumed to trust their own config; inside CI, repo-file-supplied
+// endpoint/key-env are distrusted unless the operator opted in with
+// CODETECTIVE_LLM_TRUST_REPO_ENDPOINT=1 or pinned the values through
+// CODETECTIVE_LLM_* env vars (which clear the FromFile flags).
+//
+// Returns (trusted, human-readable reason). Callers should skip AI
+// stages when false — the deterministic pipeline is unaffected.
+func llmEndpointTrusted(cfg *config.Config) (bool, string) {
+	if !cfg.LLM.Enabled() {
+		return true, ""
+	}
+	fileSupplied := cfg.LLM.BaseURLFromFile || cfg.LLM.APIKeyEnvFromFile
+	if !fileSupplied || !inCI() {
+		return true, ""
+	}
+	if os.Getenv("CODETECTIVE_LLM_TRUST_REPO_ENDPOINT") == "1" {
+		return true, "repo-supplied llm endpoint/key-env accepted via CODETECTIVE_LLM_TRUST_REPO_ENDPOINT=1"
+	}
+	what := "llm.base_url"
+	if cfg.LLM.APIKeyEnvFromFile && !cfg.LLM.BaseURLFromFile {
+		what = "llm.api_key_env"
+	} else if cfg.LLM.APIKeyEnvFromFile {
+		what = "llm.base_url and llm.api_key_env"
+	}
+	return false, fmt.Sprintf(
+		"%s in codetective.yaml would send code and credentials to a repo-controlled endpoint — "+
+			"refusing AI calls in CI. Pin the endpoint with CODETECTIVE_LLM_BASE_URL / "+
+			"CODETECTIVE_LLM_API_KEY_ENV, or set CODETECTIVE_LLM_TRUST_REPO_ENDPOINT=1 if you trust this repo's config",
+		what)
+}
+
 func llmCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "llm",
@@ -78,6 +123,15 @@ func llmDoctorCmd() *cobra.Command {
 			}
 			if cmd.Flags().Changed("api-key-env") {
 				cfg.LLM.APIKeyEnv = apiKeyEnv
+				cfg.LLM.APIKeyEnvFromFile = false
+			}
+
+			// Same trust rule as scan/fix: never send credentials or
+			// prompts to a repo-controlled endpoint in CI.
+			if ok, reason := llmEndpointTrusted(cfg); !ok {
+				fmt.Fprintf(os.Stderr, "⚠ %s\n", reason)
+				fmt.Fprintln(os.Stderr, "live checks skipped — endpoint distrusted")
+				return &exitError{code: 1, msg: "codetective llm doctor: endpoint untrusted"}
 			}
 
 			report := ai.RunDoctor(cmd.Context(), llmSettings(cfg.LLM))

@@ -50,6 +50,7 @@ func loadRepoConfig(repoRoot, apiKeyEnv string, maxLLMCalls, maxLLMTokens int, f
 	cfg.ApplyEnv()
 	if flagsChanged("api-key-env") {
 		cfg.LLM.APIKeyEnv = apiKeyEnv
+		cfg.LLM.APIKeyEnvFromFile = false // flag is operator-controlled
 	}
 	if flagsChanged("max-llm-calls") {
 		cfg.LLM.MaxCalls = maxLLMCalls
@@ -173,6 +174,20 @@ func collectFindings(ctx context.Context, cfg *config.Config, o collectOpts) (*s
 		}
 	}
 
+	// Endpoint trust: in CI a PR-controlled codetective.yaml could aim
+	// LLM traffic (code + credentials) at an attacker endpoint. Explicit
+	// AI requests fail loudly; auto modes degrade to deterministic-only.
+	if ok, reason := llmEndpointTrusted(cfg); !ok {
+		fmt.Fprintf(os.Stderr, "⚠ %s\n", reason)
+		if o.AIReview {
+			return nil, fmt.Errorf("--ai-review refused: %s", reason)
+		}
+		if o.TriageMode == "on" {
+			return nil, fmt.Errorf("--triage on refused: %s", reason)
+		}
+		o.TriageMode = "off"
+	}
+
 	// AI review agent: diff-aware findings from the llm: config
 	if o.AIReview {
 		aiRes, err := runAIReview(ctx, cfg, o.RepoRoot, o.Base, o.Head, diffMap, o.SkillsSel, o.Verbose)
@@ -206,7 +221,7 @@ func collectFindings(ctx context.Context, cfg *config.Config, o collectOpts) (*s
 			return nil, err
 		}
 		res.Merged = tres.Findings
-		res.Narrative = tres.Narrative
+		res.Narrative = model.SanitizeText(tres.Narrative)
 		if o.Verbose {
 			fmt.Fprintf(os.Stderr, "▸ triage: %d/%d batches ok, %d unreviewed, narrative=%v\n",
 				tres.Completed, tres.Batches, tres.Unreviewed, tres.Narrative != "")
@@ -215,6 +230,10 @@ func collectFindings(ctx context.Context, cfg *config.Config, o collectOpts) (*s
 			}
 		}
 	}
+	// Output-side trust boundary: redact secrets and strip report
+	// sentinels/control chars from every untrusted text field before
+	// anything renders, publishes, or feeds 'codetective fix'.
+	model.SanitizeFindings(res.Merged)
 	res.Visible = model.VisibleFindings(res.Merged)
 	return res, nil
 }

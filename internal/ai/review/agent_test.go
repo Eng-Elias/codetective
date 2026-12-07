@@ -158,3 +158,33 @@ func TestReviewChunkParse(t *testing.T) {
 		t.Errorf("bad severity normalized to %q", fs[1].Severity)
 	}
 }
+
+func TestAgentPrompt_InjectionGuard(t *testing.T) {
+	root := setupRepo(t)
+	client, _ := mockLLM(t, func(call int, payload map[string]any) map[string]any {
+		msgs, _ := payload["messages"].([]any)
+		// The user prompt (last non-tool message) must carry the
+		// data-not-instructions guard.
+		for i := len(msgs) - 1; i >= 0; i-- {
+			mm, _ := msgs[i].(map[string]any)
+			if mm["role"] == "user" {
+				c, _ := mm["content"].(string)
+				if !strings.Contains(c, "DATA to review") || !strings.Contains(c, "Never copy secret") {
+					t.Errorf("user prompt missing injection guard: %.120q", c)
+				}
+				return assistantMsg(`{"findings":[]}`)
+			}
+		}
+		t.Error("no user message in request")
+		return assistantMsg(`{"findings":[]}`)
+	})
+	a := &agent{
+		client: client,
+		tools:  NewToolExecutor(root),
+		skill:  Skill{ID: "correctness", SystemPrompt: "p"},
+		logf:   func(string, ...any) {},
+	}
+	if _, err := a.run(context.Background(), "chunk"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -39,7 +39,7 @@ type fixResult struct {
 func fixCmd() *cobra.Command {
 	var base, head, scannerSel, apiKeyEnv, skillsSel, triageMode, branchName string
 	var maxLLMCalls, maxLLMTokens int
-	var fullScan, verbose, aiReview, all, dryRun, force, noBranch, noVerify bool
+	var fullScan, verbose, aiReview, all, dryRun, force, noBranch, noVerify, allowRisky bool
 
 	cmd := &cobra.Command{
 		Use:   "fix [path]",
@@ -93,21 +93,28 @@ func fixCmd() *cobra.Command {
 			}
 
 			// Candidate pool: visible findings carrying a patch. When the
-			// llm: layer is configured, gap-fill missing patches first.
+			// llm: layer is configured AND trusted, gap-fill missing patches.
 			pool := res.Visible
 			if cfg.LLM.Enabled() {
-				fres, err := runFixSuggest(cmd.Context(), cfg, repoRoot, res.Visible, verbose)
-				if err != nil {
-					return err
-				}
-				if verbose {
-					fmt.Fprintf(os.Stderr, "▸ fix-suggest: %d generated, %d already had, %d/%d batches ok\n",
-						fres.Generated, fres.AlreadyHad, fres.Completed, fres.Batches)
-					for _, w := range fres.Warnings {
-						fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
+				if ok, reason := llmEndpointTrusted(cfg); ok {
+					fres, err := runFixSuggest(cmd.Context(), cfg, repoRoot, res.Visible, verbose)
+					if err != nil {
+						return err
 					}
+					if verbose {
+						fmt.Fprintf(os.Stderr, "▸ fix-suggest: %d generated, %d already had, %d/%d batches ok\n",
+							fres.Generated, fres.AlreadyHad, fres.Completed, fres.Batches)
+						for _, w := range fres.Warnings {
+							fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
+						}
+					}
+					// Model-generated diffs are untrusted text too —
+					// redact secrets before they reach prompts/disk.
+					model.SanitizeFindings(fres.Findings)
+					pool = fres.Findings
+				} else {
+					fmt.Fprintf(os.Stderr, "⚠ %s — fix-suggest skipped\n", reason)
 				}
-				pool = fres.Findings
 			}
 
 			var candidates []model.Finding
@@ -129,7 +136,7 @@ func fixCmd() *cobra.Command {
 				return fmt.Errorf("%d fix suggestion(s) found but stdin is not a terminal — pass --all to apply all or --dry-run to preview", len(candidates))
 			}
 
-			accepted, aborted := promptForFixes(candidates, all || dryRun, dryRun)
+			accepted, aborted := promptForFixes(candidates, all || dryRun, dryRun, allowRisky)
 			if aborted {
 				fmt.Fprintln(os.Stderr, "aborted — no changes written")
 				return nil
@@ -137,6 +144,23 @@ func fixCmd() *cobra.Command {
 			if len(accepted) == 0 {
 				fmt.Fprintln(os.Stderr, "nothing to apply")
 				return nil
+			}
+
+			// fix.test_cmd executes a repo-configured shell command —
+			// consent explicitly: interactive prompt, or --force when
+			// non-interactive. Never run it silently.
+			runTestCmd := false
+			if !dryRun && strings.TrimSpace(cfg.Fix.TestCmd) != "" {
+				if stdinIsTTY() {
+					fmt.Fprintf(os.Stderr, "\n▸ codetective.yaml sets fix.test_cmd: %s\n  run it after verification? [Y/n] ", cfg.Fix.TestCmd)
+					line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+					runTestCmd = !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "n")
+				} else {
+					runTestCmd = force
+					if !runTestCmd {
+						fmt.Fprintln(os.Stderr, "⚠ fix.test_cmd configured but stdin is not a terminal — pass --force to run repo-configured commands")
+					}
+				}
 			}
 
 			// Branch BEFORE writing: default creates codetective/fix-<ts>;
@@ -176,7 +200,7 @@ func fixCmd() *cobra.Command {
 				fmt.Fprintln(os.Stderr, "dry-run: no files written, verification skipped")
 				return nil
 			}
-			return verifyFixes(cmd.Context(), cfg, repoRoot, base, head, scannerSel, fullScan, verbose, applied, noVerify)
+			return verifyFixes(cmd.Context(), cfg, repoRoot, base, head, scannerSel, fullScan, verbose, applied, noVerify, runTestCmd)
 		},
 	}
 	cmd.Flags().StringVar(&base, "base", "", "base ref for diff scoping (same as scan)")
@@ -196,6 +220,7 @@ func fixCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noBranch, "no-branch", false, "do not create a codetective/fix-* branch before applying")
 	cmd.Flags().StringVar(&branchName, "branch", "", "branch name to create before applying (default: codetective/fix-<timestamp>)")
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "skip the re-scan verification pass")
+	cmd.Flags().BoolVar(&allowRisky, "allow-risky", false, "apply suggestions that add risky constructs (eval/exec/shell/secrets)")
 	return cmd
 }
 
@@ -218,8 +243,11 @@ func stdinIsTTY() bool {
 
 // promptForFixes walks candidates, showing each patch and asking
 // apply/skip/edit/quit. autoAccept (--all or --dry-run) accepts every
-// parseable candidate without prompting.
-func promptForFixes(candidates []model.Finding, autoAccept, dryRun bool) ([]fixItem, bool) {
+// parseable candidate without prompting — except patches that add
+// risky constructs (eval/exec/shell/secrets), which are skipped unless
+// allowRisky. Interactive mode always shows the full diff so the user
+// sees risky additions themselves.
+func promptForFixes(candidates []model.Finding, autoAccept, dryRun, allowRisky bool) ([]fixItem, bool) {
 	var accepted []fixItem
 	var failedParse []model.Finding
 	reader := bufio.NewReader(os.Stdin)
@@ -231,11 +259,17 @@ func promptForFixes(candidates []model.Finding, autoAccept, dryRun bool) ([]fixI
 			fmt.Fprintf(os.Stderr, "✗ %s:%d — fix does not parse or does not touch its file; skipped\n", f.Path, f.Line)
 			continue
 		}
+		risky := patch.AddedRiskyConstructs(f.SuggestedFix.Diff)
+		if len(risky) > 0 && autoAccept && !allowRisky {
+			fmt.Fprintf(os.Stderr, "⚠ %s:%d — skipped: patch adds risky construct(s): %s (review interactively or pass --allow-risky)\n",
+				f.Path, f.Line, strings.Join(risky, "; "))
+			continue
+		}
 		if autoAccept {
 			accepted = append(accepted, fixItem{finding: f, diff: f.SuggestedFix.Diff})
 			continue
 		}
-		showFixPrompt(f)
+		showFixPrompt(f, risky)
 		for {
 			fmt.Fprint(os.Stderr, "  [a]pply [s]kip [e]dit [q]uit? ")
 			line, err := reader.ReadString('\n')
@@ -274,11 +308,15 @@ func promptForFixes(candidates []model.Finding, autoAccept, dryRun bool) ([]fixI
 	return accepted, false
 }
 
-// showFixPrompt prints one finding's patch for review.
-func showFixPrompt(f model.Finding) {
+// showFixPrompt prints one finding's patch for review, flagging any
+// risky constructs the patch would add.
+func showFixPrompt(f model.Finding, risky []string) {
 	fmt.Fprintf(os.Stderr, "\n▸ [%s/%s] %s:%d — %s\n", strings.ToUpper(string(f.Severity)), f.Category, f.Path, f.Line, f.UserMessage())
 	if s := firstLine(f.SuggestedFix.Summary); s != "" {
 		fmt.Fprintf(os.Stderr, "  fix: %s\n", s)
+	}
+	for _, r := range risky {
+		fmt.Fprintf(os.Stderr, "  ⚠ patch adds: %s\n", r)
 	}
 	lines := strings.Split(strings.TrimRight(f.SuggestedFix.Diff, "\n"), "\n")
 	const maxShow = 40
@@ -432,7 +470,7 @@ func applyFixes(repoRoot string, items []fixItem, dryRun bool) []fixResult {
 // verifyFixes re-runs the deterministic scan (no AI) and reports each
 // applied finding as resolved / still-present / unverifiable, then
 // optionally runs the configured test command.
-func verifyFixes(ctx context.Context, cfg *config.Config, repoRoot, base, head, scannerSel string, fullScan, verbose bool, applied []fixItem, noVerify bool) error {
+func verifyFixes(ctx context.Context, cfg *config.Config, repoRoot, base, head, scannerSel string, fullScan, verbose bool, applied []fixItem, noVerify, runTestCmd bool) error {
 	if noVerify {
 		fmt.Fprintln(os.Stderr, "▸ verification skipped (--no-verify)")
 	} else {
@@ -462,9 +500,13 @@ func verifyFixes(ctx context.Context, cfg *config.Config, repoRoot, base, head, 
 	}
 
 	if cmd := strings.TrimSpace(cfg.Fix.TestCmd); cmd != "" {
+		if !runTestCmd {
+			fmt.Fprintln(os.Stderr, "▸ fix.test_cmd not run (consent not given)")
+			return nil
+		}
 		fmt.Fprintf(os.Stderr, "▸ running fix.test_cmd: %s\n", cmd)
-		// test_cmd is the repo owner's own codetective.yaml config —
-		// same trust level as a Makefile target, not attacker input.
+		// test_cmd comes from repo config — consent was gathered
+		// explicitly before any files were written.
 		tc := exec.Command("sh", "-c", cmd) // nosemgrep: go.security.exec-sh-c
 		tc.Dir = repoRoot
 		out, err := tc.CombinedOutput()

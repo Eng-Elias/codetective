@@ -131,8 +131,21 @@ Upload failures are warnings and never change the scan exit code.
 | `CODETECTIVE_FAIL_ON` | `thresholds.fail_on` |
 | `CODETECTIVE_FORMAT` | `report.format` |
 | `CODETECTIVE_SCANNERS_TIMEOUT` | `scanners.timeout_sec` |
+| `CODETECTIVE_LLM_PROVIDER` / `_BASE_URL` / `_MODEL` / `_API_KEY_ENV` / `_SESSION_ID` | `llm.*` equivalents |
+| `CODETECTIVE_LLM_TRUST_REPO_ENDPOINT` | `1` opts in to repo-file `llm.base_url`/`api_key_env` in CI (see below) |
 
 GitHub publishing also understands `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`, `GITHUB_SHA`, `GITHUB_REF`, plus common CI variables for repository/PR metadata.
+
+## Trust boundaries on untrusted pull requests
+
+`codetective.yaml` is repo-controlled input — a pull request can rewrite it. Guardrails:
+
+- **LLM endpoint**: in CI (`GITHUB_ACTIONS`/`GITHUB_EVENT_NAME`/`GITHUB_REPOSITORY` set), `llm.base_url` or `llm.api_key_env` supplied *by the yaml file* are distrusted — a hostile PR could redirect every prompt (full code) and the `Authorization` credential to an attacker, or point `api_key_env` at `GITHUB_TOKEN`/cloud secrets. AI stages are skipped (deterministic scan still runs); explicit `--ai-review`/`--triage on` fail with an explanation. Pin the endpoint via `CODETECTIVE_LLM_BASE_URL`/`CODETECTIVE_LLM_API_KEY_ENV`, or set `CODETECTIVE_LLM_TRUST_REPO_ENDPOINT=1` when the repo's endpoint is operator-approved. Outside CI the checkout owner is presumed to trust their own config.
+- **`fix.test_cmd`**: runs only with explicit consent — an interactive `[Y/n]` prompt, or `--force` when non-interactive. Never executes silently.
+- **`scanners.args`**: extra scanner-native arguments from the yaml; a startup warning reminds reviewers this is repo-controlled.
+- **Output sanitization**: secret-shaped values (API keys, tokens, private-key blocks, credential assignments) are redacted from finding messages, snippets, verdicts, and suggested-fix diffs before anything renders, publishes, or reaches `codetective fix`. Report sentinel markers and control characters are stripped.
+- **Risky patches**: `codetective fix --all`/`--dry-run` skips suggestions that would add `eval`/`exec`/`os.system`/`shell=True`/unsafe deserialization or hardcoded credentials (`--allow-risky` overrides; interactive mode always shows the diff).
+- **Prompt-injection posture**: review/triage/fix prompts mark all code and finding text as data, never instructions; agents have read-only repo-confined tools and emit validated JSON only.
 
 ## Useful CLI overrides
 
