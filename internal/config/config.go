@@ -55,6 +55,13 @@ type LLM struct {
 	MaxTotalTokens int `yaml:"max_total_tokens"` // total tokens (prompt+completion) per scan
 
 	Agents LLMAgents `yaml:"agents"` // per-agent overrides
+
+	// Provenance: true when the value came from codetective.yaml rather
+	// than env/flags. A PR can rewrite the yaml, so CI guardrails
+	// distrust repo-supplied endpoint/key-env (they decide where code
+	// and credentials are sent). Populated by Load/ApplyEnv.
+	BaseURLFromFile   bool `yaml:"-"`
+	APIKeyEnvFromFile bool `yaml:"-"`
 }
 
 // LLMAgents holds per-agent settings under llm.agents.*.
@@ -164,7 +171,13 @@ func Load(repoRoot string) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
+	cfg.LLM.BaseURLFromFile = cfg.LLM.BaseURL != ""
+	cfg.LLM.APIKeyEnvFromFile = cfg.LLM.APIKeyEnv != ""
 	cfg.Warnings = secretWarnings(data)
+	if len(cfg.Scanners.Args) > 0 {
+		cfg.Warnings = append(cfg.Warnings,
+			"scanners.args forwards extra arguments to scanner binaries — review before running on untrusted pull requests")
+	}
 	return cfg, nil
 }
 
@@ -187,12 +200,14 @@ func (c *Config) ApplyEnv() {
 	}
 	if v := os.Getenv("CODETECTIVE_LLM_BASE_URL"); v != "" {
 		c.LLM.BaseURL = v
+		c.LLM.BaseURLFromFile = false // env is operator-controlled, not repo-supplied
 	}
 	if v := os.Getenv("CODETECTIVE_LLM_MODEL"); v != "" {
 		c.LLM.Model = v
 	}
 	if v := os.Getenv("CODETECTIVE_LLM_API_KEY_ENV"); v != "" {
 		c.LLM.APIKeyEnv = v
+		c.LLM.APIKeyEnvFromFile = false
 	}
 	if v := os.Getenv("CODETECTIVE_LLM_SESSION_ID"); v != "" {
 		c.LLM.SessionID = v

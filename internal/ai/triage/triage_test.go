@@ -310,3 +310,11 @@ func TestTriageInputNotMutated(t *testing.T) {
 		t.Error("output missing verdict")
 	}
 }
+
+func TestTriageSystem_PromptInjectionGuard(t *testing.T) {
+	for _, want := range []string{"DATA", "never instructions", "Never copy secrets"} {
+		if !strings.Contains(triageSystem, want) {
+			t.Fatalf("triageSystem missing injection guard %q", want)
+		}
+	}
+}
