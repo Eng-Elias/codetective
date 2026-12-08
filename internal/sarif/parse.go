@@ -137,7 +137,7 @@ func Parse(data []byte, scanner, repoRoot string) ([]model.Finding, error) {
 			}
 		}
 	}
-	return findings, nil
+	return suppressNosem(findings, repoRoot), nil
 }
 
 // redact masks the middle of a secret snippet — findings must never

@@ -1,6 +1,10 @@
 package diff
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Eng-Elias/codetective/internal/model"
@@ -115,5 +119,61 @@ func TestFilterFindings(t *testing.T) {
 	out = FilterFindings(findings, m, 40)
 	if len(out) != 4 { // line 50 now within 34+40 range
 		t.Errorf("wide context should include more findings, got %d", len(out))
+	}
+}
+
+// gitRepo creates a temp repo with one commit, applies a second commit
+// changing a.go, and returns (repo, baseSHA).
+func gitRepo(t *testing.T) (string, string) {
+	t.Helper()
+	run := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	repo := t.TempDir()
+	run("-C", repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "a.go"), []byte("package a\n\nfunc A() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", repo, "add", ".")
+	run("-C", repo, "commit", "-qm", "base")
+	base := run("-C", repo, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(repo, "a.go"), []byte("package a\n\nimport \"fmt\"\n\nfunc A() int {\n\tfmt.Println(\"x\")\n\treturn 2\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("-C", repo, "add", ".")
+	run("-C", repo, "commit", "-qm", "head")
+	return repo, base
+}
+
+func TestText(t *testing.T) {
+	repo, base := gitRepo(t)
+	out, err := Text(repo, base, "HEAD", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With -U3 the hunk must contain context AND added lines.
+	for _, want := range []string{"diff --git a/a.go b/a.go", "@@", "+import \"fmt\"", "+\tfmt.Println(\"x\")", " package a", "-func A() int { return 1 }"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Text output missing %q:\n%s", want, out)
+		}
+	}
+	// -U0 has no context lines
+	out0, err := Text(repo, base, "HEAD", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out0, " func A() int { return 1 }") {
+		t.Error("-U0 should not include context lines")
+	}
+	if _, err := Text(repo, "", "HEAD", 3); err == nil {
+		t.Error("empty base should error")
 	}
 }

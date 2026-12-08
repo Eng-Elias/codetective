@@ -82,6 +82,34 @@ func unquoteDiffPath(s string) string {
 	return s
 }
 
+// Text returns `git diff -U<n> base...head` output — the review-agent
+// input, which needs actual code context rather than bare line ranges.
+func Text(repo, base, head string, contextLines int) (string, error) {
+	if base == "" {
+		return "", fmt.Errorf("diff: base ref required")
+	}
+	if head == "" {
+		head = "HEAD"
+	}
+	if contextLines < 0 {
+		contextLines = 0
+	}
+	cmd := exec.Command("git", "-C", repo, "diff", "-U"+strconv.Itoa(contextLines), base+"..."+head)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		errmsg := strings.TrimSpace(stderr.String())
+		if isShallow(repo) {
+			return "", fmt.Errorf("git diff %s...%s failed on a shallow clone: %v: %s\n"+
+				"hint: three-dot diffs need the merge-base — in CI check out full history "+
+				"(actions/checkout fetch-depth: 0) or run 'git fetch --unshallow'", base, head, err, errmsg)
+		}
+		return "", fmt.Errorf("git diff %s...%s: %v: %s", base, head, err, errmsg)
+	}
+	return stdout.String(), nil
+}
+
 // ChangedLines runs `git diff --unified=0 base...head` in repo and
 // parses the added-side ranges per file. Renames: both old and new
 // paths map to the new file's ranges (a finding attributed to either

@@ -59,15 +59,17 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd())
+	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd(), llmCmd(), fixCmd())
 	return root
 }
 
 func scanCmd() *cobra.Command {
 	var base, head, format, scannerSel, failOn, sarifOutput, outputPath string
 	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode, checkName string
-	var prNumber int
-	var fullScan, verbose, dryRun, annotationsEnabled bool
+	var apiKeyEnv string
+	var prNumber, maxLLMCalls, maxLLMTokens int
+	var fullScan, verbose, dryRun, annotationsEnabled, aiReview, showDropped bool
+	var skillsSel, triageMode string
 	cmd := &cobra.Command{
 		Use:   "scan [path]",
 		Short: "Scan a repo: scanners -> normalize -> dedup -> report",
@@ -84,11 +86,10 @@ func scanCmd() *cobra.Command {
 			repoRoot = absRoot
 
 			// config precedence: flag > env > file > default
-			cfg, err := config.Load(repoRoot)
+			cfg, err := loadRepoConfig(repoRoot, apiKeyEnv, maxLLMCalls, maxLLMTokens, cmd.Flags().Changed)
 			if err != nil {
-				return fmt.Errorf("config: %w", err)
+				return err
 			}
-			cfg.ApplyEnv()
 			cfg.ApplyFlags(format, failOn)
 			if outputPath != "" {
 				cfg.Report.Output = outputPath
@@ -103,6 +104,9 @@ func scanCmd() *cobra.Command {
 				return err
 			}
 			if err := cfg.ValidatePublish(); err != nil {
+				return err
+			}
+			if _, err := validateAIFlags(cfg, aiReview, fullScan, base, triageMode); err != nil {
 				return err
 			}
 
@@ -159,106 +163,40 @@ func scanCmd() *cobra.Command {
 				}
 			}
 
-			sel, err := runners.Select(scannerSel, cfg.DisabledSet())
-			if err != nil {
-				return err
-			}
-			if len(sel) == 0 {
-				return fmt.Errorf("no scanners enabled")
-			}
-
-			rulesDirs, err := findRulesDirs(repoRoot)
-			if err != nil {
-				return err
-			}
-
-			// diff scoping: --base triggers it unless --full-scan
-			var diffMap diff.Map
-			var changedFiles []string
-			if base != "" && !fullScan {
-				diffMap, err = diff.ChangedLines(repoRoot, base, head)
-				if err != nil {
-					return err // infra error — exit 2
-				}
-				changedFiles = diffMap.Files()
-				if len(changedFiles) == 0 {
-					fmt.Fprintln(os.Stderr, "no changes in diff — nothing to scan")
-					if err := writeOutputAndPublish(cmd.Context(), nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap); err != nil {
-						return err
-					}
-					publishCheck(nil)
-					return nil
-				}
-				if verbose {
-					fmt.Fprintf(os.Stderr, "▸ diff scope: %d file(s) changed\n", len(changedFiles))
-				}
-			}
-
-			names := make([]string, 0, len(sel))
-			for _, r := range sel {
-				names = append(names, r.Name())
-			}
-			if verbose {
-				fmt.Fprintf(os.Stderr, "▸ running %d scanner(s) in parallel: %s\n", len(sel), strings.Join(names, ", "))
-			}
-			outcomes := runners.RunAll(cmd.Context(), sel, runners.RunOpts{
-				RepoRoot:     repoRoot,
-				RulesDirs:    rulesDirs,
-				TimeoutSec:   cfg.Scanners.TimeoutSec,
-				ChangedFiles: changedFiles,
-				ScannerArgs:  cfg.Scanners.Args,
+			res, err := collectFindings(cmd.Context(), cfg, collectOpts{
+				RepoRoot: repoRoot, Base: base, Head: head, ScannerSel: scannerSel,
+				FullScan: fullScan, Verbose: verbose, AIReview: aiReview,
+				SkillsSel: skillsSel, TriageMode: triageMode,
+				APIKeyEnv: apiKeyEnv, MaxLLMCalls: maxLLMCalls, MaxLLMTokens: maxLLMTokens,
 			})
-
-			findings, warnings, ranOK, failed := runners.Summarize(outcomes)
-			for _, w := range warnings {
-				fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
+			if err != nil {
+				return err
 			}
-			if verbose {
-				for _, oc := range outcomes {
-					switch {
-					case oc.Skip != "":
-						fmt.Fprintf(os.Stderr, "  %s: skipped\n", oc.Runner)
-					case oc.Err != nil:
-						fmt.Fprintf(os.Stderr, "  %s: failed: %v\n", oc.Runner, oc.Err)
-					default:
-						fmt.Fprintf(os.Stderr, "  %s: %d findings (%s)\n", oc.Runner, len(oc.Findings), oc.SARIFPath)
-					}
+			if res.EmptyDiff {
+				fmt.Fprintln(os.Stderr, "no changes in diff — nothing to scan")
+				if err := writeOutputAndPublish(cmd.Context(), nil, nil, cfg, outputMeta{Scope: "added", Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, res.DiffMap); err != nil {
+					return err
 				}
-			}
-			// all-fail = infra error, exit 2 — partial results are fine
-			if ranOK == 0 && failed > 0 {
-				return fmt.Errorf("all scanners failed")
-			}
-
-			merged := model.Dedupe(findings)
-			merged = cfg.FilterPaths(merged)
-
-			// diff filter: keep only findings inside the diff
-			if diffMap != nil {
-				before := len(merged)
-				merged = diff.FilterFindings(merged, diffMap, cfg.Diff.ContextLines)
-				if verbose {
-					fmt.Fprintf(os.Stderr, "▸ diff filter: %d → %d findings (context_lines=%d)\n",
-						before, len(merged), cfg.Diff.ContextLines)
-				}
+				publishCheck(nil)
+				return nil
 			}
 
 			scope := "full"
-			if diffMap != nil {
+			if res.DiffMap != nil {
 				scope = "added"
 			}
-			if err := writeOutputAndPublish(cmd.Context(), merged, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput}, publishOpts, diffMap); err != nil {
+			if err := writeOutputAndPublish(cmd.Context(), res.Merged, res.Visible, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput, Narrative: res.Narrative, ShowDropped: showDropped}, publishOpts, res.DiffMap); err != nil {
 				return err
 			}
 
-			shouldFail := cfg.ShouldFail(merged)
-			publishCheck(merged)
+			shouldFail := cfg.ShouldFail(res.Visible)
+			publishCheck(res.Visible)
 
 			// exit codes: 0 clean/below threshold, 1 findings >= fail_on
 			if shouldFail {
 				return &exitError{
 					code: 1,
-					msg:  fmt.Sprintf("codetective: %d finding(s) at or above fail_on=%s", len(merged), cfg.Thresholds.FailOn),
+					msg:  fmt.Sprintf("codetective: %d finding(s) at or above fail_on=%s", len(res.Visible), cfg.Thresholds.FailOn),
 				}
 			}
 			return nil
@@ -282,6 +220,13 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines")
 	cmd.Flags().StringVar(&checkName, "check-name", "", "publish a GitHub commit status with this context/name")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the GitHub comment body instead of posting it")
+	cmd.Flags().StringVar(&apiKeyEnv, "api-key-env", "", "env var holding the LLM API key (AI layer; overrides llm.api_key_env)")
+	cmd.Flags().IntVar(&maxLLMCalls, "max-llm-calls", 0, "cap total LLM calls this scan (AI layer; overrides llm.max_calls)")
+	cmd.Flags().IntVar(&maxLLMTokens, "max-llm-tokens", 0, "cap total LLM tokens this scan (AI layer; overrides llm.max_total_tokens)")
+	cmd.Flags().BoolVar(&aiReview, "ai-review", false, "run the AI review agent over the diff (requires --base and llm: config)")
+	cmd.Flags().StringVar(&skillsSel, "skills", "", "AI review personas, comma-separated (default: all — security,performance,correctness,style)")
+	cmd.Flags().StringVar(&triageMode, "triage", "auto", "AI report reviewer: auto (on when llm: configured)|on|off")
+	cmd.Flags().BoolVar(&showDropped, "show-dropped", false, "include AI-triaged (dropped) findings in the report audit view")
 	return cmd
 }
 
@@ -291,6 +236,8 @@ type outputMeta struct {
 	Head        string
 	RepoRoot    string
 	SARIFOutput string
+	Narrative   string // AI triage "what matters" (empty when off)
+	ShowDropped bool   // --show-dropped audit view
 }
 
 func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) error {
@@ -314,7 +261,7 @@ func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) er
 	case "sarif":
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		writeErr = enc.Encode(report.SARIFDocument(merged, version))
+		writeErr = enc.Encode(report.SARIFDocument(model.VisibleFindings(merged), version))
 	default:
 		fmt.Fprint(out, renderMarkdown(merged, meta))
 	}
@@ -322,7 +269,7 @@ func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) er
 		return writeErr
 	}
 	if meta.SARIFOutput != "" && !(format == "sarif" && cfg.Report.Output == meta.SARIFOutput) {
-		if err := writeSARIFFile(meta.SARIFOutput, merged); err != nil {
+		if err := writeSARIFFile(meta.SARIFOutput, model.VisibleFindings(merged)); err != nil {
 			return err
 		}
 	}
@@ -348,10 +295,13 @@ func renderMarkdown(merged []model.Finding, meta outputMeta) string {
 	if meta.Scope == "added" && meta.Base != "" {
 		target = meta.Base + "…" + meta.Head
 	}
-	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope})
+	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope, Narrative: meta.Narrative, ShowDropped: meta.ShowDropped})
 }
 
-func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *ghpublish.Options, diffMap diff.Map) error {
+// writeOutputAndPublish renders the primary output (all findings —
+// markdown partitions verdicts, JSON keeps verdict fields) and publishes
+// using only the visible set for comment/SARIF/annotations.
+func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *ghpublish.Options, diffMap diff.Map) error {
 	if err := writeOutput(merged, cfg, meta); err != nil {
 		return err
 	}
@@ -379,7 +329,7 @@ func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *con
 
 	sarifUploaded := false
 	if cfg.Publish.SARIFUpload != "never" {
-		sarifJSON, err := json.Marshal(report.SARIFDocument(merged, version))
+		sarifJSON, err := json.Marshal(report.SARIFDocument(visible, version))
 		if err != nil {
 			return fmt.Errorf("sarif upload render: %w", err)
 		}
@@ -405,7 +355,7 @@ func writeOutputAndPublish(ctx context.Context, merged []model.Finding, cfg *con
 	// comments are the fallback path for repos/modes without a successful
 	// upload; otherwise every finding would be duplicated on public repos.
 	if cfg.Publish.Annotations && !sarifUploaded {
-		review, err := annotations.PublishReview(ctx, merged, diffMap, annotations.Options{
+		review, err := annotations.PublishReview(ctx, visible, diffMap, annotations.Options{
 			Target:     publishOpts.Target,
 			Version:    version,
 			APIBaseURL: publishOpts.APIBaseURL,
