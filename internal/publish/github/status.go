@@ -6,18 +6,9 @@ import (
 	"fmt"
 
 	gogithub "github.com/google/go-github/v93/github"
-)
 
-// StatusOptions controls one commit-status publication.
-type StatusOptions struct {
-	Target      Target
-	Name        string
-	State       string // pending|success|failure|error
-	Description string
-	TargetURL   string
-	Version     string
-	APIBaseURL  string
-}
+	"github.com/Eng-Elias/codetective/internal/publish"
+)
 
 // PublishStatus creates a commit status suitable for branch-protection
 // required checks. GitHub keeps the latest state per context/name.
@@ -46,19 +37,10 @@ func PublishStatus(ctx context.Context, opts StatusOptions) error {
 	_, _, err = client.Repositories.CreateStatus(ctx, opts.Target.Owner, opts.Target.Repo, opts.Target.CommitSHA, gogithub.RepoStatus{
 		State:       gogithub.Ptr(opts.State),
 		Context:     gogithub.Ptr(opts.Name),
-		Description: gogithub.Ptr(truncateStatusDescription(opts.Description)),
+		Description: gogithub.Ptr(publish.TruncateStatusDescription(opts.Description)),
 		TargetURL:   stringPtrOrNil(opts.TargetURL),
 	})
 	return err
-}
-
-func truncateStatusDescription(s string) string {
-	// GitHub status descriptions are intentionally short; long text is rejected/truncated by the UI.
-	const max = 140
-	if len(s) <= max {
-		return s
-	}
-	return s[:max-1] + "…"
 }
 
 func stringPtrOrNil(s string) *string {
