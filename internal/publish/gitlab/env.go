@@ -53,13 +53,17 @@ func ResolveTarget(repoFlag string, prFlag int, tokenFlag string) (Target, error
 		return t, fmt.Errorf("merge request iid missing: pass --pr <iid> or run in a GitLab merge-request pipeline (CI_MERGE_REQUEST_IID)")
 	}
 
-	t.Token = firstNonEmpty(tokenFlag, os.Getenv("GITLAB_TOKEN"), os.Getenv("CI_JOB_TOKEN"), os.Getenv("PRIVATE_TOKEN"))
+	// Preference order: explicit flag > GITLAB_TOKEN > PRIVATE_TOKEN >
+	// CI_JOB_TOKEN. The job token is last because it cannot post MR
+	// notes — it is only a fallback that ResolveTarget rejects below.
+	t.Token = firstNonEmpty(tokenFlag, os.Getenv("GITLAB_TOKEN"), os.Getenv("PRIVATE_TOKEN"), os.Getenv("CI_JOB_TOKEN"))
 	if t.Token == "" {
 		return t, fmt.Errorf("gitlab token missing: set GITLAB_TOKEN (project/personal access token with api scope) or pass --token; CI_JOB_TOKEN cannot post merge-request notes")
 	}
-	if os.Getenv("GITLAB_TOKEN") == "" && os.Getenv("CI_JOB_TOKEN") != "" && tokenFlag == "" {
-		// CI_JOB_TOKEN can write pipeline artifacts but NOT MR notes.
-		// Surface this early instead of a confusing 403 mid-publish.
+	if jobToken := os.Getenv("CI_JOB_TOKEN"); jobToken != "" && t.Token == jobToken {
+		// Only reject when the job token is what we actually resolved —
+		// a GITLAB_TOKEN/PRIVATE_TOKEN/--token that happens to coexist
+		// with CI_JOB_TOKEN must not be blocked.
 		return t, fmt.Errorf("gitlab token is CI_JOB_TOKEN which cannot post MR notes — set GITLAB_TOKEN to a project access token (role: Developer+, scope: api) or a personal access token")
 	}
 

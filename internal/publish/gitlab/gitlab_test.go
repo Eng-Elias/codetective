@@ -252,11 +252,11 @@ func TestStatusRequiresSHA(t *testing.T) {
 func TestCapabilities(t *testing.T) {
 	c := newTestClient(t, "http://127.0.0.1:1")
 	caps := c.Capabilities()
-	if caps.Annotations || caps.SARIFUpload {
-		t.Error("gitlab must not claim annotations/SARIF capabilities")
+	if caps.SARIFUpload {
+		t.Error("gitlab must not claim SARIF capability")
 	}
-	if !caps.CommitState {
-		t.Error("gitlab must claim commit-state capability")
+	if !caps.Annotations || !caps.CommitState {
+		t.Error("gitlab must claim annotations + commit-state capabilities")
 	}
 }
 

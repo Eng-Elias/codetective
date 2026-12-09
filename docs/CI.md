@@ -135,7 +135,7 @@ report:
 
 Action inputs override the config for `scanners`, `fail_on`, output format, annotations, SARIF upload, and commit status when set. Config path excludes, scanner args, and diff context are still respected. See [`docs/CONFIG.md`](CONFIG.md) for the full `codetective.yaml` reference.
 
-Ready-to-copy stubs also live in [`docs/examples/gitlab-ci.yml`](examples/gitlab-ci.yml) and [`docs/examples/Jenkinsfile`](examples/Jenkinsfile).
+Ready-to-copy stubs also live in [`docs/examples/codetective-gitlab-ci.yml`](examples/codetective-gitlab-ci.yml) and [`docs/examples/Jenkinsfile`](examples/Jenkinsfile).
 
 ## Docker image
 
@@ -151,17 +151,20 @@ docker run --rm \
 
 `ghcr.io/eng-elias/codetective:latest` tracks the newest release. Moving minor/major tags such as `v0.3` and `v0` are also published; use the full version tag or a digest for reproducible CI.
 
+The image is platform-agnostic: the same binary auto-detects GitHub vs GitLab from CI environment variables, so GitLab CI, Jenkins, or any Docker-capable CI can run it unchanged — see the platform examples below.
+
 ## GitLab CI example
 
 On merge-request pipelines codetective auto-detects GitLab (`--publish` defaults to `auto`) and publishes:
 
 - one sticky MR note with the same create/update/replace semantics as the GitHub comment,
 - `gl-code-quality-report.json` at the repo root, surfaced by GitLab's code-quality widget through `artifacts:reports:codequality`,
+- inline diff discussions on findings whose lines are in the MR diff (capped at 50 per run, deduplicated by fingerprint across pushes),
 - a commit status when `--check-name` is set (GitLab commit-status API).
 
 `CI_JOB_TOKEN` can write pipeline artifacts but **cannot** post MR notes. Set `GITLAB_TOKEN` to a project access token (role Developer or higher, scope `api`) or a personal access token. Without it, auto mode logs a warning and the scan exit code is unchanged; explicit `--publish gitlab` fails fast with instructions.
 
-A ready-to-copy template lives in [`docs/examples/gitlab-ci.yml`](examples/gitlab-ci.yml):
+A ready-to-copy template lives in [`docs/examples/codetective-gitlab-ci.yml`](examples/codetective-gitlab-ci.yml):
 
 ```yaml
 codetective:
@@ -188,7 +191,11 @@ codetective:
       codequality: gl-code-quality-report.json
 ```
 
-Branch (non-MR) pipelines scan and gate but do not publish in v0.5 — there is no MR to comment on. SARIF upload and inline diff annotations are GitHub-only; GitLab findings appear in the sticky note and the code-quality report instead.
+Branch (non-MR) pipelines scan and gate but do not publish in v0.5 — there is no MR to comment on. SARIF upload is GitHub-only; GitLab findings appear in the sticky note, diff discussions, and the code-quality report instead.
+
+### GitLab CI security scanning gap
+
+`zizmor` audits GitHub Actions workflows only — there is no equivalent `.gitlab-ci.yml` security scanner in the stack today, so GitLab pipelines get no CI-config audit findings. This is a known gap tracked as a future rules contribution (a `gitlab-ci` rules pack or a dedicated scanner); until then, rely on GitLab's own CI lint and the deterministic scanners that do run on GitLab.
 
 ## Jenkins example
 

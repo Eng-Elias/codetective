@@ -425,15 +425,27 @@ func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding,
 	// comments are the fallback path for repos/modes without a successful
 	// upload; otherwise every finding would be duplicated on public repos.
 	if cfg.Publish.Annotations && caps.Annotations && !sarifUploaded {
-		review, err := annotations.PublishReview(ctx, visible, diffMap, annotations.Options{
-			Target:     publishOpts.Target,
-			Version:    version,
-			APIBaseURL: publishOpts.APIBaseURL,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "⚠ inline annotations skipped: %v\n", err)
-		} else if review.Posted > 0 {
-			fmt.Fprintf(os.Stderr, "▸ inline annotations: %d posted, %d remained in summary\n", review.Posted, review.Skipped)
+		switch providerName {
+		case "github":
+			review, err := annotations.PublishReview(ctx, visible, diffMap, annotations.Options{
+				Target:     publishOpts.Target,
+				Version:    version,
+				APIBaseURL: publishOpts.APIBaseURL,
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "⚠ inline annotations skipped: %v\n", err)
+			} else if review.Posted > 0 {
+				fmt.Fprintf(os.Stderr, "▸ inline annotations: %d posted, %d remained in summary\n", review.Posted, review.Skipped)
+			}
+		case "gitlab":
+			if dp, ok := client.(gitlab.DiscussionPublisher); ok {
+				res, err := dp.PublishDiscussions(ctx, visible, diffMap, version)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "⚠ gitlab diff notes skipped: %v\n", err)
+				} else if res.Posted > 0 {
+					fmt.Fprintf(os.Stderr, "▸ gitlab diff notes: %d posted, %d remained in summary\n", res.Posted, res.Skipped)
+				}
+			}
 		}
 	}
 	return nil

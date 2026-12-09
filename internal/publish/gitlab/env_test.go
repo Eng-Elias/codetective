@@ -97,6 +97,61 @@ func TestResolveTargetMissingProject(t *testing.T) {
 	}
 }
 
+func TestResolveTargetTokenMatrix(t *testing.T) {
+	base := func(t *testing.T) {
+		clearGitLabEnv(t)
+		t.Setenv("CI_PROJECT_PATH", "group/sub/project")
+		t.Setenv("CI_MERGE_REQUEST_IID", "7")
+	}
+
+	t.Run("private token beats job token", func(t *testing.T) {
+		base(t)
+		t.Setenv("PRIVATE_TOKEN", "pat-x")
+		t.Setenv("CI_JOB_TOKEN", "job-x")
+		got, err := ResolveTarget("", 0, "")
+		if err != nil {
+			t.Fatalf("ResolveTarget: %v", err)
+		}
+		if got.Token != "pat-x" {
+			t.Errorf("token = %q, want pat-x", got.Token)
+		}
+	})
+
+	t.Run("gitlab token beats job token", func(t *testing.T) {
+		base(t)
+		t.Setenv("GITLAB_TOKEN", "glpat-x")
+		t.Setenv("CI_JOB_TOKEN", "job-x")
+		got, err := ResolveTarget("", 0, "")
+		if err != nil {
+			t.Fatalf("ResolveTarget: %v", err)
+		}
+		if got.Token != "glpat-x" {
+			t.Errorf("token = %q, want glpat-x", got.Token)
+		}
+	})
+
+	t.Run("explicit flag beats all env", func(t *testing.T) {
+		base(t)
+		t.Setenv("GITLAB_TOKEN", "glpat-x")
+		t.Setenv("CI_JOB_TOKEN", "job-x")
+		got, err := ResolveTarget("", 0, "flag-token")
+		if err != nil {
+			t.Fatalf("ResolveTarget: %v", err)
+		}
+		if got.Token != "flag-token" {
+			t.Errorf("token = %q, want flag-token", got.Token)
+		}
+	})
+
+	t.Run("job token alone is rejected", func(t *testing.T) {
+		base(t)
+		t.Setenv("CI_JOB_TOKEN", "job-x")
+		if _, err := ResolveTarget("", 0, ""); err == nil {
+			t.Fatal("expected CI_JOB_TOKEN rejection")
+		}
+	})
+}
+
 func TestAPIBaseURL(t *testing.T) {
 	clearGitLabEnv(t)
 	if got := APIBaseURL(); got != "https://gitlab.com/api/v4" {

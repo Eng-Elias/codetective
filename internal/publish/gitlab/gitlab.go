@@ -18,9 +18,9 @@ import (
 const providerName = "gitlab"
 
 // CapabilitiesGitLab declares the optional surfaces GitLab supports.
-// GitLab has no SARIF/code-scanning upload and no batch review-comment
-// API equivalent; inline diff notes are a follow-up.
-var CapabilitiesGitLab = publish.Capabilities{Annotations: false, SARIFUpload: false, CommitState: true}
+// GitLab has no SARIF/code-scanning upload; inline findings go out as
+// MR diff discussions instead of a batched review.
+var CapabilitiesGitLab = publish.Capabilities{Annotations: true, SARIFUpload: false, CommitState: true}
 
 // client adapts the GitLab API to publish.ProviderClient.
 type client struct {

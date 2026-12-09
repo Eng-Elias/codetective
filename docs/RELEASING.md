@@ -33,7 +33,7 @@ Prerelease tags such as `vX.Y.Z-rc.N` may be cut from `dev` only when intentiona
    - `action/install-codetective.sh`
    - `README.md`
    - `docs/CI.md`
-   - `docs/examples/gitlab-ci.yml`
+   - `docs/examples/codetective-gitlab-ci.yml`
    - `docs/examples/Jenkinsfile`
 
 3. Verify locally:
