@@ -156,7 +156,7 @@ GitHub publishing also understands `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_
 --scanners a,b,c           scanner allowlist
 --base ref --head ref      diff-scoped scan
 --full-scan                scan the entire repo
---publish github           sticky PR comment and optional publishing surfaces
+--publish auto|github|gitlab|none   sticky MR/PR comment + provider surfaces (default: auto-detect in CI)
 --upload-sarif MODE        auto|never|always
 --annotations=true|false   inline review fallback
 --check-name NAME          publish a commit status context

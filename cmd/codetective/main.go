@@ -18,8 +18,11 @@ import (
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
+	"github.com/Eng-Elias/codetective/internal/publish"
 	"github.com/Eng-Elias/codetective/internal/publish/annotations"
 	ghpublish "github.com/Eng-Elias/codetective/internal/publish/github"
+	"github.com/Eng-Elias/codetective/internal/publish/gitlab"
+	"github.com/Eng-Elias/codetective/internal/publish/registry"
 	"github.com/Eng-Elias/codetective/internal/report"
 	"github.com/Eng-Elias/codetective/internal/runners"
 )
@@ -110,39 +113,84 @@ func scanCmd() *cobra.Command {
 				return err
 			}
 
-			if publishProvider != "" && publishProvider != "github" {
-				return fmt.Errorf("publish provider %q invalid — use github", publishProvider)
+			// --publish "" and "auto" auto-detect the provider from CI
+			// env; "none"/"off" disables the comment. Auto detection is
+			// lenient — an unresolved target degrades to a warning so
+			// plain `codetective scan` keeps working in CI. Explicit
+			// --publish <name> and --check-name stay strict.
+			//
+			// --check-name shares the resolved provider for a commit
+			// status; on its own it stays status-only like before.
+			autoMode := publishProvider == "" || publishProvider == "auto"
+			explicitProvider := !autoMode && publishProvider != "none" && publishProvider != "off"
+			providerName := publishProvider
+			switch {
+			case autoMode:
+				providerName = registry.Auto()
+			case publishProvider == "none" || publishProvider == "off":
+				providerName = ""
 			}
+			// The comment follows --publish; --check-name alone keeps
+			// its historic status-only behavior, and --publish none
+			// never comments even when a status provider is detected.
+			commentWanted := providerName != "" &&
+				publishProvider != "none" && publishProvider != "off" &&
+				!(checkName != "" && publishProvider == "")
+			if checkName != "" && providerName == "" {
+				providerName = registry.Auto()
+				if providerName == "" {
+					return fmt.Errorf("--check-name requires a publish provider: pass --publish auto|%s or run in a supported CI environment", registry.NamesList())
+				}
+			}
+			strict := explicitProvider || checkName != ""
 			switch commentMode {
 			case "create", "update", "replace":
 			default:
 				return fmt.Errorf("comment mode %q invalid — use create|update|replace", commentMode)
 			}
 
-			var githubTarget *ghpublish.Target
-			if publishProvider != "" || checkName != "" {
-				target, err := ghpublish.ResolveTarget(repoSlug, prNumber, token)
-				if err != nil && !dryRun {
+			var pubClient publish.ProviderClient
+			var publishOpts *publish.Options
+			if providerName != "" {
+				prov, err := registry.Lookup(providerName)
+				if err != nil {
 					return err
 				}
-				if target.CommitSHA == "" {
-					target.CommitSHA = resolveCommitSHA(repoRoot, head)
+				target, err := prov.ResolveTarget(repoSlug, prNumber, token)
+				switch {
+				case err == nil:
+				case dryRun:
+					// dry-run renders the body without API calls, so a
+					// partial target is fine (historic behavior).
+				default:
+					if strict {
+						return err
+					}
+					fmt.Fprintf(os.Stderr, "⚠ %s publish target unresolved: %v — publishing skipped\n", providerName, err)
+					providerName = ""
 				}
-				githubTarget = &target
-			}
-
-			var publishOpts *ghpublish.Options
-			if publishProvider != "" {
-				publishOpts = &ghpublish.Options{
-					Target:  *githubTarget,
-					Mode:    commentMode,
-					DryRun:  dryRun,
-					Version: version,
+				if providerName != "" {
+					if target.CommitSHA == "" {
+						target.CommitSHA = resolveCommitSHA(repoRoot, head)
+					}
+					pubClient, err = prov.NewClient(target, "", version)
+					if err != nil {
+						return err
+					}
+					if commentWanted {
+						publishOpts = &publish.Options{
+							Provider: providerName,
+							Target:   target,
+							Mode:     commentMode,
+							DryRun:   dryRun,
+							Version:  version,
+						}
+					}
 				}
 			}
 
 			publishCheck := func(findings []model.Finding) {
-				if checkName == "" || dryRun || githubTarget == nil {
+				if checkName == "" || dryRun || pubClient == nil {
 					return
 				}
 				state := "success"
@@ -151,12 +199,11 @@ func scanCmd() *cobra.Command {
 					state = "failure"
 					description = fmt.Sprintf("%d finding(s) at or above fail_on=%s", len(findings), cfg.Thresholds.FailOn)
 				}
-				if err := ghpublish.PublishStatus(cmd.Context(), ghpublish.StatusOptions{
-					Target:      *githubTarget,
+				if err := pubClient.Status(cmd.Context(), publish.StatusOptions{
 					Name:        checkName,
 					State:       state,
 					Description: description,
-					TargetURL:   actionsRunURL(),
+					TargetURL:   pubClient.RunURL(),
 					Version:     version,
 				}); err != nil {
 					fmt.Fprintf(os.Stderr, "⚠ commit status %q not published: %v\n", checkName, err)
@@ -211,15 +258,15 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "severity threshold for exit 1 (default: config or high)")
 	cmd.Flags().StringVar(&scannerSel, "scanners", "", "comma-separated scanner selection (default: all enabled)")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "show scanner details (stderr, per-runner timing)")
-	cmd.Flags().StringVar(&publishProvider, "publish", "", "publish report to a git provider: github")
-	cmd.Flags().StringVar(&token, "token", "", "GitHub token (default: GITHUB_TOKEN env)")
-	cmd.Flags().StringVar(&repoSlug, "repo", "", "GitHub repository owner/name (default: CI environment)")
-	cmd.Flags().IntVar(&prNumber, "pr", 0, "pull request number (default: CI environment)")
+	cmd.Flags().StringVar(&publishProvider, "publish", "", "publish report to a git provider: auto|github|gitlab|none (default: auto-detect in CI)")
+	cmd.Flags().StringVar(&token, "token", "", "provider token (default: GITHUB_TOKEN/GITLAB_TOKEN env)")
+	cmd.Flags().StringVar(&repoSlug, "repo", "", "repository slug — GitHub owner/name or GitLab namespace/project (default: CI environment)")
+	cmd.Flags().IntVar(&prNumber, "pr", 0, "pull/merge request number (default: CI environment)")
 	cmd.Flags().StringVar(&commentMode, "comment-mode", "update", "sticky comment mode: create (if missing)|update|replace")
-	cmd.Flags().StringVar(&uploadSARIFMode, "upload-sarif", "", "upload normalized SARIF to GitHub code scanning: auto|never|always (default: config or auto)")
-	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines")
-	cmd.Flags().StringVar(&checkName, "check-name", "", "publish a GitHub commit status with this context/name")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the GitHub comment body instead of posting it")
+	cmd.Flags().StringVar(&uploadSARIFMode, "upload-sarif", "", "upload normalized SARIF to GitHub code scanning: auto|never|always (default: config or auto; GitHub only)")
+	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines (GitHub only)")
+	cmd.Flags().StringVar(&checkName, "check-name", "", "publish a commit status with this context/name")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the comment body instead of posting it")
 	cmd.Flags().StringVar(&apiKeyEnv, "api-key-env", "", "env var holding the LLM API key (AI layer; overrides llm.api_key_env)")
 	cmd.Flags().IntVar(&maxLLMCalls, "max-llm-calls", 0, "cap total LLM calls this scan (AI layer; overrides llm.max_calls)")
 	cmd.Flags().IntVar(&maxLLMTokens, "max-llm-tokens", 0, "cap total LLM tokens this scan (AI layer; overrides llm.max_total_tokens)")
@@ -301,34 +348,57 @@ func renderMarkdown(merged []model.Finding, meta outputMeta) string {
 // writeOutputAndPublish renders the primary output (all findings —
 // markdown partitions verdicts, JSON keeps verdict fields) and publishes
 // using only the visible set for comment/SARIF/annotations.
-func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *ghpublish.Options, diffMap diff.Map) error {
+func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *publish.Options, diffMap diff.Map) error {
 	if err := writeOutput(merged, cfg, meta); err != nil {
 		return err
 	}
 	if publishOpts == nil {
 		return nil
 	}
-	result, err := ghpublish.PublishComment(ctx, renderMarkdown(merged, meta), *publishOpts)
+	providerName := publish.FirstNonEmpty(publishOpts.Provider, "github")
+	prov, err := registry.Lookup(providerName)
 	if err != nil {
-		var permErr *ghpublish.PermissionError
+		return err
+	}
+	client, err := prov.NewClient(publishOpts.Target, publishOpts.APIBaseURL, publishOpts.Version)
+	if err != nil {
+		return err
+	}
+
+	// GitLab's code-quality widget consumes a JSON artifact, not an API
+	// upload. Write it before the comment call so a permission failure
+	// can't skip it; CI picks it up via artifacts:reports:codequality.
+	if providerName == "gitlab" && !publishOpts.DryRun {
+		reportPath := filepath.Join(meta.RepoRoot, gitlab.CodeQualityFileName)
+		if err := gitlab.WriteCodeQualityReport(visible, reportPath, version); err != nil {
+			fmt.Fprintf(os.Stderr, "⚠ gitlab code quality report not written: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "▸ gitlab code quality report: %s\n", reportPath)
+		}
+	}
+
+	result, err := client.StickyComment(ctx, renderMarkdown(merged, meta), *publishOpts)
+	if err != nil {
+		var permErr *publish.PermissionError
 		if errors.As(err, &permErr) {
-			fmt.Fprintf(os.Stderr, "⚠ github publish skipped: insufficient token permissions (common for forked PRs): %v\n", permErr.Err)
+			fmt.Fprintf(os.Stderr, "⚠ %s publish skipped: insufficient token permissions (common for forked PRs): %v\n", providerName, permErr.Err)
 			return nil
 		}
-		return fmt.Errorf("publish github: %w", err)
+		return fmt.Errorf("publish %s: %w", providerName, err)
 	}
 	if result.DryRun {
-		fmt.Fprintf(os.Stdout, "\n--- github comment dry run ---\n%s--- end github comment ---\n", result.Body)
+		fmt.Fprintf(os.Stdout, "\n--- %s comment dry run ---\n%s--- end %s comment ---\n", providerName, result.Body, providerName)
 		return nil
 	}
 	where := result.URL
 	if where == "" {
 		where = fmt.Sprintf("comment %d", result.CommentID)
 	}
-	fmt.Fprintf(os.Stderr, "▸ github comment %s: %s\n", result.Action, where)
+	fmt.Fprintf(os.Stderr, "▸ %s comment %s: %s\n", providerName, result.Action, where)
 
+	caps := client.Capabilities()
 	sarifUploaded := false
-	if cfg.Publish.SARIFUpload != "never" {
+	if caps.SARIFUpload && cfg.Publish.SARIFUpload != "never" {
 		sarifJSON, err := json.Marshal(report.SARIFDocument(visible, version))
 		if err != nil {
 			return fmt.Errorf("sarif upload render: %w", err)
@@ -354,7 +424,7 @@ func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding,
 	// Code scanning already renders uploaded SARIF inline. Batch review
 	// comments are the fallback path for repos/modes without a successful
 	// upload; otherwise every finding would be duplicated on public repos.
-	if cfg.Publish.Annotations && !sarifUploaded {
+	if cfg.Publish.Annotations && caps.Annotations && !sarifUploaded {
 		review, err := annotations.PublishReview(ctx, visible, diffMap, annotations.Options{
 			Target:     publishOpts.Target,
 			Version:    version,
@@ -367,23 +437,6 @@ func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding,
 		}
 	}
 	return nil
-}
-
-func actionsRunURL() string {
-	server := firstNonEmptyEnv("GITHUB_SERVER_URL", "https://github.com")
-	repo := os.Getenv("GITHUB_REPOSITORY")
-	runID := os.Getenv("GITHUB_RUN_ID")
-	if repo == "" || runID == "" {
-		return ""
-	}
-	return strings.TrimRight(server, "/") + "/" + repo + "/actions/runs/" + runID
-}
-
-func firstNonEmptyEnv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
 
 func resolveCommitSHA(repoRoot, head string) string {

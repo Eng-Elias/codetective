@@ -68,6 +68,8 @@ case "$(printf '%s' "$PUBLISH" | tr '[:upper:]' '[:lower:]')" in
     esac
     ;;
   false|0|no)
+    # Explicit off — --publish auto-detects in CI when the flag is absent.
+    ARGS+=(--publish none)
     ;;
   *)
     echo "codetective action: publish must be true or false, got: $PUBLISH" >&2

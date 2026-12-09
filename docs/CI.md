@@ -153,25 +153,42 @@ docker run --rm \
 
 ## GitLab CI example
 
-Publishing is GitHub-only in v0.3, but the Docker image works for scanning and threshold gating on GitLab:
+On merge-request pipelines codetective auto-detects GitLab (`--publish` defaults to `auto`) and publishes:
+
+- one sticky MR note with the same create/update/replace semantics as the GitHub comment,
+- `gl-code-quality-report.json` at the repo root, surfaced by GitLab's code-quality widget through `artifacts:reports:codequality`,
+- a commit status when `--check-name` is set (GitLab commit-status API).
+
+`CI_JOB_TOKEN` can write pipeline artifacts but **cannot** post MR notes. Set `GITLAB_TOKEN` to a project access token (role Developer or higher, scope `api`) or a personal access token. Without it, auto mode logs a warning and the scan exit code is unchanged; explicit `--publish gitlab` fails fast with instructions.
+
+A ready-to-copy template lives in [`docs/examples/gitlab-ci.yml`](examples/gitlab-ci.yml):
 
 ```yaml
 codetective:
   image:
-    name: ghcr.io/eng-elias/codetective:v0.3.3
+    name: ghcr.io/eng-elias/codetective:v0.5.0
     entrypoint: [""]
   stage: test
-  script:
-    - codetective scan "$CI_PROJECT_DIR" --full-scan --fail-on high
-  cache:
-    key: codetective-trivy
-    paths:
-      - .cache/trivy
   variables:
-    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.cache/trivy"
+    GITLAB_TOKEN: "$CODETECTIVE_GITLAB_TOKEN" # masked CI/CD variable
+  script:
+    - |
+      if [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ]; then
+        codetective scan "$CI_PROJECT_DIR" \
+          --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" \
+          --head "$CI_COMMIT_SHA" \
+          --fail-on high \
+          --publish auto
+      else
+        codetective scan "$CI_PROJECT_DIR" --full-scan --fail-on high
+      fi
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-code-quality-report.json
 ```
 
-For merge requests, replace `--full-scan` with `--base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"` when that variable is available and the checkout contains enough history.
+Branch (non-MR) pipelines scan and gate but do not publish in v0.5 — there is no MR to comment on. SARIF upload and inline diff annotations are GitHub-only; GitLab findings appear in the sticky note and the code-quality report instead.
 
 ## Jenkins example
 

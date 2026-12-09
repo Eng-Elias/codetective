@@ -35,6 +35,9 @@ type Target struct {
 
 // Options controls one sticky-comment publication.
 type Options struct {
+	// Provider names the registry provider ("github", "gitlab").
+	// Empty means github — the pre-registry default.
+	Provider   string
 	Target     Target
 	Mode       string // create|update|replace ("" = update)
 	DryRun     bool
