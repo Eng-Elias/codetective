@@ -134,7 +134,7 @@ Upload failures are warnings and never change the scan exit code.
 | `CODETECTIVE_LLM_PROVIDER` / `_BASE_URL` / `_MODEL` / `_API_KEY_ENV` / `_SESSION_ID` | `llm.*` equivalents |
 | `CODETECTIVE_LLM_TRUST_REPO_ENDPOINT` | `1` opts in to repo-file `llm.base_url`/`api_key_env` in CI (see below) |
 
-GitHub publishing also understands `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`, `GITHUB_SHA`, `GITHUB_REF`, plus common CI variables for repository/PR metadata.
+Publishing understands provider CI variables — GitHub (`GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`, `GITHUB_SHA`, `GITHUB_REF`), GitLab (`GITLAB_TOKEN`/`PRIVATE_TOKEN`, `CI_PROJECT_PATH`, `CI_MERGE_REQUEST_IID`, `CI_API_V4_URL`) — plus common CI variables for repository/PR metadata (`CHANGE_ID`, `GIT_COMMIT`, `GIT_URL`, `BUILD_URL`). Portable-CI overrides: `CODETECTIVE_REPO`, `CODETECTIVE_REPO_URL`, `CODETECTIVE_RUN_URL`, `CODETECTIVE_COMMIT_SHA`, `CODETECTIVE_REF`. See [`docs/CI.md`](CI.md) for the Jenkins/generic-CI matrix.
 
 ## Trust boundaries on untrusted pull requests
 

@@ -83,3 +83,28 @@ func TestNamesSorted(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderForRemote(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"https://github.com/o/r.git", "github"},
+		{"https://github.com/o/r", "github"},
+		{"git@github.com:o/r.git", "github"},
+		{"ssh://git@github.com/o/r.git", "github"},
+		{"https://gitlab.com/g/p.git", "gitlab"},
+		{"git@gitlab.com:g/p.git", "gitlab"},
+		{"ssh://git@gitlab.com/g/p.git", "gitlab"},
+		{"https://gitlab.example.com/g/p.git", ""}, // self-hosted → explicit --publish
+		{"https://github.myco.com/o/r.git", ""},    // GHE → explicit --publish
+		{"https://bitbucket.org/o/r.git", ""},
+		{"", ""},
+		{"not a url", ""},
+	}
+	for _, c := range cases {
+		if got := registry.ProviderForRemote(c.raw); got != c.want {
+			t.Errorf("ProviderForRemote(%q) = %q, want %q", c.raw, got, c.want)
+		}
+	}
+}

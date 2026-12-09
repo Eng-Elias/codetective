@@ -2,9 +2,8 @@ package github
 
 import (
 	"context"
-	"os"
-	"strings"
 
+	"github.com/Eng-Elias/codetective/internal/cienv"
 	"github.com/Eng-Elias/codetective/internal/publish"
 	"github.com/Eng-Elias/codetective/internal/publish/registry"
 )
@@ -49,19 +48,9 @@ func (c *client) Status(ctx context.Context, opts publish.StatusOptions) error {
 	return PublishStatus(ctx, opts)
 }
 
-// RunURL links back to the GitHub Actions run when available.
-func (c *client) RunURL() string {
-	server := os.Getenv("GITHUB_SERVER_URL")
-	if server == "" {
-		server = "https://github.com"
-	}
-	repo := os.Getenv("GITHUB_REPOSITORY")
-	runID := os.Getenv("GITHUB_RUN_ID")
-	if repo == "" || runID == "" {
-		return ""
-	}
-	return strings.TrimRight(server, "/") + "/" + repo + "/actions/runs/" + runID
-}
+// RunURL links back to the CI run when available (BUILD_URL on
+// Jenkins, pipeline URL on GitLab, Actions run URL on GitHub).
+func (c *client) RunURL() string { return cienv.RunURL() }
 
 // Capabilities returns the GitHub capability set.
 func (c *client) Capabilities() publish.Capabilities { return CapabilitiesGitHub }

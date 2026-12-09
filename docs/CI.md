@@ -197,28 +197,65 @@ Branch (non-MR) pipelines scan and gate but do not publish in v0.5 — there is 
 
 `zizmor` audits GitHub Actions workflows only — there is no equivalent `.gitlab-ci.yml` security scanner in the stack today, so GitLab pipelines get no CI-config audit findings. This is a known gap tracked as a future rules contribution (a `gitlab-ci` rules pack or a dedicated scanner); until then, rely on GitLab's own CI lint and the deterministic scanners that do run on GitLab.
 
-## Jenkins example
+## Jenkins and generic CI
 
-```groovy
-pipeline {
-  agent any
-  stages {
-    stage('codetective') {
-      steps {
-        sh '''
-          docker run --rm \
-            -v "$WORKSPACE:/scan" \
-            -v codetective-trivy-cache:/cache/trivy \
-            ghcr.io/eng-elias/codetective:v0.3.3 \
-            scan /scan --full-scan --fail-on high
-        '''
-      }
-    }
-  }
-}
-```
+Jenkins is a CI runner, not a PR host — codetective publishes back to the SCM provider (GitHub or GitLab) through the same provider abstraction, with **no Jenkins plugin required**. A ready-to-copy declarative multibranch [`Jenkinsfile`](examples/Jenkinsfile) is included.
 
-On Jenkins pull-request jobs, `CHANGE_ID` and `GIT_COMMIT` are already understood for metadata, but PR publishing remains GitHub-only until the GitLab/platform round.
+### How detection works on Jenkins
+
+`--publish` defaults to `auto`. On a Jenkins multibranch change-request build codetective resolves everything from standard env vars:
+
+| Need | Source |
+|---|---|
+| SCM provider | git remote host (`github.com` → GitHub, `gitlab.com` → GitLab); self-hosted/Enterprise needs explicit `--publish` |
+| Repo slug / project path | git remote URL → `owner/repo` or `namespace/project` |
+| PR/MR number | `CHANGE_ID` (also `PR_NUMBER`, `ghprbPullId`, …) |
+| Tested commit SHA | `GIT_COMMIT` |
+| Run link for statuses | `BUILD_URL` |
+| Token | `GITHUB_TOKEN` / `GITLAB_TOKEN` env or `--token` |
+
+The remote-based provider detection only runs on **change-request builds** (`CHANGE_ID`/PR context present), so plain branch pipelines stay silent — matching the MR/PR-scoped publishing model.
+
+### Generic CI matrix
+
+| CI | Command shape | Publishes |
+|---|---|---|
+| Jenkins multibranch + GitHub | `scan /scan --publish auto --check-name codetective` | Sticky PR comment, inline annotations, commit status on `GIT_COMMIT` linking `BUILD_URL` |
+| Jenkins multibranch + GitLab | same | Sticky MR note, `gl-code-quality-report.json` artifact, diff discussions, commit status |
+| Generic shell + GitHub | `codetective scan . --repo owner/name --pr 123 --publish github` | Same as above; every value can come from flags or `CODETECTIVE_*` env |
+| Generic shell + GitLab | `codetective scan . --repo group/proj --pr 45 --publish gitlab` | Same as above |
+| Scan-only / no token | `codetective scan . --full-scan --fail-on high` | Nothing — exit code still reflects findings |
+
+### Explicit overrides
+
+When CI env is absent or ambiguous, every input has a flag or env override — no payload rewriting needed:
+
+| Input | Flag | Env |
+|---|---|---|
+| SCM provider | `--publish github\|gitlab` | — |
+| Repo slug / project | `--repo` | `CODETECTIVE_REPO`, `GIT_URL`, `CI_REPOSITORY_URL` |
+| PR/MR id | `--pr` | `CHANGE_ID`, `PR_NUMBER`, `CI_MERGE_REQUEST_IID`, … |
+| Diff base/head | `--base`, `--head` | `CHANGE_TARGET` auto-defaults `--base` on Jenkins/generic CI |
+| Commit SHA | — | `CODETECTIVE_COMMIT_SHA` (then `GIT_COMMIT`, `CI_COMMIT_SHA`, `GITHUB_SHA`) |
+| Run URL | — | `CODETECTIVE_RUN_URL` (then `BUILD_URL`, `CI_PIPELINE_URL`, …) |
+| Token | `--token` | `GITHUB_TOKEN`, `GITLAB_TOKEN`, `PRIVATE_TOKEN`, `CODETECTIVE_GITHUB_TOKEN` |
+
+On Jenkins/generic CI, `--base` defaults to `CHANGE_TARGET` when unset so diff scoping works out of the box — but `CHANGE_TARGET`/`CHANGE_BRANCH` are **branch names, not SHAs**; fetch enough history first (the Jenkinsfile does this).
+
+### Publish degradation
+
+Publishing never masks scan results:
+
+- **Missing/insufficient token** → warning on stderr, scanner exit code preserved (`0`/`1` unchanged).
+- **Unresolved target in auto mode** → warning, publishing skipped, exit code preserved.
+- **Explicit `--publish <name>` or `--check-name`** → strict: resolution/tool errors are exit `2`.
+- **`--dry-run`** → renders the comment body without API calls.
+
+### Jenkins multibranch notes
+
+- `CHANGE_ID`, `CHANGE_TARGET`, `CHANGE_BRANCH`, `GIT_COMMIT`, `GIT_URL`, `BUILD_URL`, `JOB_NAME`, `BUILD_NUMBER`, `JENKINS_URL` are the vars codetective reads; non-multibranch (plain pipeline) jobs do not get `CHANGE_*` — use explicit flags/env there.
+- The Jenkinsfile binds the SCM token via `withCredentials` (masked in logs) and exports it under both `GITHUB_TOKEN` and `GITLAB_TOKEN` — whichever provider auto-detects picks its own var.
+- `gl-code-quality-report.json` is written to the repo root on GitLab publishes; archive it as a Jenkins artifact (the Jenkinsfile does) — the GitLab code-quality widget only consumes it on GitLab CI.
 
 ## Troubleshooting
 
@@ -263,3 +300,23 @@ The sticky comment is truncated safely around 60KB and keeps the summary visible
 ### Commit status is missing
 
 Set `check_name`, grant `statuses: write`, and ensure the scan reaches completion. The status context is exactly the `check_name` value; use that same context in branch protection.
+
+### Jenkins: diff scoping fails with "unknown revision" or merge-base errors
+
+`CHANGE_TARGET`/`CHANGE_BRANCH` are **branch names, not SHAs**. Three-dot diffs need the merge base, so the checkout must contain the target branch's history. The example Jenkinsfile fetches `refs/heads/$CHANGE_TARGET` and unshallows the clone — do the same in custom pipelines, or pass explicit `--base`/`--head` refs you have fetched.
+
+### Jenkins: no comment/status on a PR build
+
+Check that the job is a **multibranch** job — plain pipeline jobs do not get `CHANGE_ID`/`CHANGE_TARGET`/`CHANGE_BRANCH`. On non-multibranch jobs, pass the PR context explicitly: `--repo`, `--pr`, `--base`, `--head`, and the token env. Self-hosted GitHub Enterprise / GitLab instances also need explicit `--publish` plus `--repo` — host-based auto-detection only knows `github.com`/`gitlab.com`.
+
+### Jenkins: token appears in logs or build fails on credentials
+
+Never `echo`/`printenv` the token — Jenkins `withCredentials` already masks bound variables in console output. Export it under the provider env name (`GITHUB_TOKEN` or `GITLAB_TOKEN`) inside the container via `-e`, not on the `docker run` command line in plaintext steps. If the credential ID is wrong the step fails before scanning — that's a Jenkins config error, not a codetective failure.
+
+### Jenkins: docker permission or cache volume errors
+
+The agent needs Docker access (`docker` CLI + socket, or rootless Docker). `/var/run/docker.sock` mounts and named volumes like `codetective-trivy-cache` require the agent user to own them — on rootless setups use a user-namespaced volume path or `--userns=keep-id`. If the socket is unavailable, run the binary directly on the agent instead of the container image.
+
+### Jenkins: scan-only run fails because publishing is unavailable
+
+It shouldn't — auto mode degrades to a warning and preserves the exit code. If you see exit `2`, you likely passed explicit `--publish <name>` or `--check-name`, which are strict by design. Drop the flag or fix the token/target; `--publish none` guarantees scan-only.

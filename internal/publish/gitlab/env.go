@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Eng-Elias/codetective/internal/cienv"
 	"github.com/Eng-Elias/codetective/internal/publish"
 )
 
@@ -34,18 +35,27 @@ type Target struct {
 func ResolveTarget(repoFlag string, prFlag int, tokenFlag string) (Target, error) {
 	t := Target{}
 
-	project := firstNonEmpty(repoFlag, os.Getenv("CI_PROJECT_PATH"), os.Getenv("CI_PROJECT_ID"))
-	if project == "" {
+	projectRaw := firstNonEmpty(repoFlag, os.Getenv("CODETECTIVE_REPO"),
+		os.Getenv("CI_PROJECT_PATH"), os.Getenv("CI_PROJECT_ID"),
+		os.Getenv("GIT_URL"), os.Getenv("CI_REPOSITORY_URL"))
+	// A git remote URL (Jenkins/generic CI) reduces to its repo path.
+	host, remotePath, isRemote := splitRemoteURL(projectRaw)
+	if isRemote {
+		projectRaw = remotePath
+	}
+	if projectRaw == "" {
 		return t, fmt.Errorf("gitlab project missing: pass --repo namespace/project (or numeric id) or run in GitLab CI with CI_PROJECT_PATH set")
 	}
-	t.Project = strings.TrimSuffix(strings.TrimSpace(project), "/")
+	t.Project = strings.TrimSuffix(strings.TrimSpace(projectRaw), "/")
 
 	t.MR = prFlag
 	if t.MR == 0 {
-		if v := os.Getenv("CI_MERGE_REQUEST_IID"); v != "" {
-			n, err := strconv.Atoi(strings.TrimSpace(v))
-			if err == nil {
-				t.MR = n
+		for _, key := range []string{"CI_MERGE_REQUEST_IID", "CHANGE_ID", "MERGE_REQUEST_IID"} {
+			if v := os.Getenv(key); v != "" {
+				if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+					t.MR = n
+					break
+				}
 			}
 		}
 	}
@@ -67,16 +77,16 @@ func ResolveTarget(repoFlag string, prFlag int, tokenFlag string) (Target, error
 		return t, fmt.Errorf("gitlab token is CI_JOB_TOKEN which cannot post MR notes — set GITLAB_TOKEN to a project access token (role: Developer+, scope: api) or a personal access token")
 	}
 
-	t.CommitSHA = firstNonEmpty(
-		os.Getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA"),
-		os.Getenv("CI_COMMIT_SHA"),
-		os.Getenv("CI_BUILD_REF"),
-	)
-	t.Ref = firstNonEmpty(os.Getenv("CI_COMMIT_REF_NAME"), os.Getenv("CI_COMMIT_BRANCH"))
+	t.CommitSHA = firstNonEmpty(os.Getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA"), cienv.CommitSHA())
+	t.Ref = firstNonEmpty(os.Getenv("CI_COMMIT_REF_NAME"), os.Getenv("CI_COMMIT_BRANCH"), cienv.Ref())
 
+	// WebURL: explicit CI vars win; a remote-derived project gets its
+	// host back so self-hosted instances produce correct note links.
 	t.WebURL = firstNonEmpty(os.Getenv("CI_SERVER_URL"), "https://gitlab.com")
 	if v := os.Getenv("CI_PROJECT_URL"); v != "" {
 		t.WebURL = strings.TrimSuffix(v, "/")
+	} else if isRemote {
+		t.WebURL = "https://" + host + "/" + t.Project
 	} else if t.Project != "" {
 		t.WebURL = strings.TrimSuffix(t.WebURL, "/") + "/" + t.Project
 	}
@@ -99,6 +109,43 @@ func APIBaseURL() string {
 		return strings.TrimSuffix(v, "/") + "/api/v4"
 	}
 	return "https://gitlab.com/api/v4"
+}
+
+// splitRemoteURL reduces a git clone URL (https, ssh, or scp-like
+// git@host:path) to (host, repo path). Plain "group/sub/project" paths
+// and numeric ids return ok=false.
+func splitRemoteURL(raw string) (host, path string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimSuffix(raw, "/")
+	if raw == "" {
+		return "", "", false
+	}
+	var rest string
+	switch {
+	case strings.Contains(raw, "://"):
+		u := raw[strings.Index(raw, "://")+3:]
+		if i := strings.Index(u, "@"); i >= 0 {
+			u = u[i+1:]
+		}
+		rest = u
+	case strings.Contains(raw, "@"):
+		// scp-like: git@host:group/proj.git
+		rest = raw[strings.Index(raw, "@")+1:]
+	default:
+		return "", "", false
+	}
+	if i := strings.Index(rest, ":"); i >= 0 && !strings.Contains(raw, "://") {
+		// scp-like host:path split — only when no scheme was present
+		host, rest = rest[:i], rest[i+1:]
+	} else if i := strings.Index(rest, "/"); i >= 0 {
+		host, rest = rest[:i], rest[i+1:]
+	} else {
+		return "", "", false
+	}
+	// host keeps any :port — it is only used to rebuild WebURL.
+	path = strings.TrimSuffix(strings.TrimPrefix(rest, "/"), ".git")
+	path = strings.Trim(path, "/")
+	return host, path, host != "" && path != ""
 }
 
 func firstNonEmpty(values ...string) string {

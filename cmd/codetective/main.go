@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Eng-Elias/codetective/internal/cienv"
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
@@ -123,10 +124,37 @@ func scanCmd() *cobra.Command {
 			// status; on its own it stays status-only like before.
 			autoMode := publishProvider == "" || publishProvider == "auto"
 			explicitProvider := !autoMode && publishProvider != "none" && publishProvider != "off"
+			// detectProvider resolves the publish backend: SCM-specific
+			// CI env first, then — on Jenkins/generic CI change-request
+			// builds — the SCM host from the git remote. The remote
+			// fallback is gated on change-request context so plain
+			// branch pipelines stay silent.
+			// remoteRepo is set when auto-detection identified the SCM
+			// from the git remote — only then may it feed --repo,
+			// so SCM-specific env (e.g. GHE GITHUB_REPOSITORY) always
+			// wins over the remote URL.
+			var remoteRepo string
+			detectProvider := func() string {
+				if name := registry.Auto(); name != "" {
+					return name
+				}
+				if cienv.Detect() == "" {
+					return ""
+				}
+				if _, ok := cienv.DetectChange(); !ok {
+					return ""
+				}
+				remote := cienv.RepoRemote(repoRoot)
+				name := registry.ProviderForRemote(remote)
+				if name != "" {
+					remoteRepo = remote
+				}
+				return name
+			}
 			providerName := publishProvider
 			switch {
 			case autoMode:
-				providerName = registry.Auto()
+				providerName = detectProvider()
 			case publishProvider == "none" || publishProvider == "off":
 				providerName = ""
 			}
@@ -137,7 +165,7 @@ func scanCmd() *cobra.Command {
 				publishProvider != "none" && publishProvider != "off" &&
 				!(checkName != "" && publishProvider == "")
 			if checkName != "" && providerName == "" {
-				providerName = registry.Auto()
+				providerName = detectProvider()
 				if providerName == "" {
 					return fmt.Errorf("--check-name requires a publish provider: pass --publish auto|%s or run in a supported CI environment", registry.NamesList())
 				}
@@ -152,6 +180,13 @@ func scanCmd() *cobra.Command {
 			var pubClient publish.ProviderClient
 			var publishOpts *publish.Options
 			if providerName != "" {
+				// Jenkins/generic CI has no slug env — when auto-detect
+				// resolved the SCM from the git remote, hand the remote
+				// URL to the provider, which reduces it to a slug or
+				// project path.
+				if repoSlug == "" {
+					repoSlug = remoteRepo
+				}
 				prov, err := registry.Lookup(providerName)
 				if err != nil {
 					return err
@@ -207,6 +242,19 @@ func scanCmd() *cobra.Command {
 					Version:     version,
 				}); err != nil {
 					fmt.Fprintf(os.Stderr, "⚠ commit status %q not published: %v\n", checkName, err)
+				}
+			}
+
+			// Jenkins/generic CI PR builds expose the target branch via
+			// CHANGE_TARGET — default --base to it so diff scoping works
+			// without flags. GitHub Actions and GitLab CI keep their
+			// explicit-flag behavior.
+			if base == "" {
+				switch cienv.Detect() {
+				case "jenkins", "generic":
+					if cr, ok := cienv.DetectChange(); ok && cr.Target != "" {
+						base = cr.Target
+					}
 				}
 			}
 

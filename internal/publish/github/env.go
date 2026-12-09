@@ -7,15 +7,17 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Eng-Elias/codetective/internal/cienv"
 )
 
 func ResolveTarget(repoFlag string, prFlag int, tokenFlag string) (Target, error) {
 	target := Target{
 		PR:    prFlag,
-		Token: firstNonEmpty(tokenFlag, os.Getenv("GITHUB_TOKEN")),
+		Token: firstNonEmpty(tokenFlag, os.Getenv("GITHUB_TOKEN"), os.Getenv("CODETECTIVE_GITHUB_TOKEN")),
 	}
 
-	slug := firstNonEmpty(repoFlag, os.Getenv("GITHUB_REPOSITORY"), repoFromCIEnv())
+	slug := firstNonEmpty(repoFlag, os.Getenv("CODETECTIVE_REPO"), os.Getenv("GITHUB_REPOSITORY"), repoFromCIEnv())
 	if slug != "" {
 		owner, repo, ok := SplitRepoSlug(slug)
 		if ok {
@@ -28,8 +30,8 @@ func ResolveTarget(repoFlag string, prFlag int, tokenFlag string) (Target, error
 	if target.PR == 0 {
 		target.PR = prFromEnv()
 	}
-	target.CommitSHA = firstNonEmpty(eventHeadSHA, os.Getenv("GITHUB_SHA"), os.Getenv("CI_COMMIT_SHA"), os.Getenv("GIT_COMMIT"))
-	target.Ref = os.Getenv("GITHUB_REF")
+	target.CommitSHA = firstNonEmpty(eventHeadSHA, cienv.CommitSHA())
+	target.Ref = cienv.Ref()
 
 	if target.Token == "" {
 		return target, fmt.Errorf("github token missing: set GITHUB_TOKEN or pass --token")

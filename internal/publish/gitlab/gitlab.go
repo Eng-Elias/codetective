@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 
 	gitlab "gitlab.com/gitlab-org/api/client-go/v2"
 
+	"github.com/Eng-Elias/codetective/internal/cienv"
 	"github.com/Eng-Elias/codetective/internal/publish"
 	"github.com/Eng-Elias/codetective/internal/publish/registry"
 )
@@ -200,16 +200,9 @@ func (c *client) Status(ctx context.Context, opts publish.StatusOptions) error {
 	return err
 }
 
-// RunURL links back to the GitLab pipeline/job when available.
-func (c *client) RunURL() string {
-	if v := os.Getenv("CI_PIPELINE_URL"); v != "" {
-		return v
-	}
-	if v := os.Getenv("CI_JOB_URL"); v != "" {
-		return v
-	}
-	return ""
-}
+// RunURL links back to the CI run when available (BUILD_URL on
+// Jenkins, pipeline URL on GitLab, Actions run URL on GitHub).
+func (c *client) RunURL() string { return cienv.RunURL() }
 
 // Capabilities returns the GitLab capability set.
 func (c *client) Capabilities() publish.Capabilities { return CapabilitiesGitLab }
