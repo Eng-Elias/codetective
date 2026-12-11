@@ -64,7 +64,7 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd(), llmCmd(), fixCmd())
+	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd(), llmCmd(), fixCmd(), commandCmd())
 	return root
 }
 
@@ -108,6 +108,9 @@ func scanCmd() *cobra.Command {
 				cfg.Publish.Annotations = annotationsEnabled
 			}
 			if err := cfg.ValidateFailOn(); err != nil {
+				return err
+			}
+			if err := cfg.ValidateProfileAndInstructions(); err != nil {
 				return err
 			}
 			if err := cfg.ValidatePublish(); err != nil {
@@ -310,6 +313,15 @@ func scanCmd() *cobra.Command {
 				}
 				if err != nil {
 					return err
+				}
+				// '@codetective ignore <fp>' markers hide matching
+				// findings entirely — before verdicts and deltas.
+				if n := len(res.Merged) - len(baseline.WithoutIgnored(res.Merged, blStore)); n > 0 {
+					res.Merged = baseline.WithoutIgnored(res.Merged, blStore)
+					res.Visible = model.VisibleFindings(res.Merged)
+					if verbose {
+						fmt.Fprintf(os.Stderr, "▸ baseline: %d finding(s) ignored via baseline\n", n)
+					}
 				}
 				// drift check runs BEFORE verdict restore so only this
 				// run's fresh verdicts count as "current" provenance

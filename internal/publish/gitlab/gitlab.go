@@ -204,6 +204,17 @@ func (c *client) Status(ctx context.Context, opts publish.StatusOptions) error {
 // Jenkins, pipeline URL on GitLab, Actions run URL on GitHub).
 func (c *client) RunURL() string { return cienv.RunURL() }
 
+// Reply posts a standalone MR note (command responses) — always a new
+// note, unlike the sentinel-managed sticky note.
+func (c *client) Reply(ctx context.Context, body string) (publish.Result, error) {
+	note, _, err := c.gl.Notes.CreateMergeRequestNote(c.projectID(), int64(c.target.MR),
+		&gitlab.CreateMergeRequestNoteOptions{Body: &body})
+	if err != nil {
+		return publish.Result{}, classifyError(err)
+	}
+	return publish.Result{Action: "reply", Body: body, CommentID: note.ID}, nil
+}
+
 // Capabilities returns the GitLab capability set.
 func (c *client) Capabilities() publish.Capabilities { return CapabilitiesGitLab }
 

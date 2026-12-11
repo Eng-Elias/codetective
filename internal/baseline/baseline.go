@@ -34,8 +34,11 @@ type Entry struct {
 	// the current run did not re-triage, so a dropped finding stays
 	// dropped across runs.
 	Verdict   *model.Verdict `json:"verdict,omitempty"`
-	FirstSeen string         `json:"first_seen"` // commit SHA, "" if unknown
-	LastSeen  string         `json:"last_seen"`
+	// Ignored marks entries created by '@codetective ignore <fp>' —
+	// matching findings are filtered out of every run until removed.
+	Ignored   bool   `json:"ignored,omitempty"`
+	FirstSeen string `json:"first_seen"` // commit SHA, "" if unknown
+	LastSeen  string `json:"last_seen"`
 }
 
 // Store is the codetective-baseline.json document.
@@ -144,8 +147,10 @@ func FromFindings(findings []model.Finding, commitSHA string, prev *Store) *Stor
 		Findings:  make([]Entry, 0, len(findings)),
 	}
 	seen := make(map[string]Entry, len(prev.Findings))
+	ignored := make(map[string]bool, len(prev.Findings))
 	for _, e := range prev.Findings {
 		seen[e.Fingerprint] = e
+		ignored[e.Fingerprint] = e.Ignored
 	}
 	// triage provenance: first non-empty model/prompt hash wins
 	for _, f := range findings {
@@ -159,6 +164,7 @@ func FromFindings(findings []model.Finding, commitSHA string, prev *Store) *Stor
 			s.PromptHash = f.Verdict.PromptHash
 		}
 	}
+	written := make(map[string]bool, len(findings))
 	for _, f := range findings {
 		e := Entry{
 			Fingerprint: f.Fingerprint,
@@ -168,14 +174,25 @@ func FromFindings(findings []model.Finding, commitSHA string, prev *Store) *Stor
 			Line:        f.Line,
 			Message:     f.Message,
 			Verdict:     f.Verdict,
+			Ignored:     f.Fingerprint != "" && ignored[f.Fingerprint],
 			FirstSeen:   commitSHA,
 			LastSeen:    commitSHA,
 		}
 		if old, ok := seen[f.Fingerprint]; ok {
 			e.FirstSeen = old.FirstSeen
 			e.Verdict = firstVerdict(e.Verdict, old.Verdict)
+			e.Ignored = old.Ignored || e.Ignored
 		}
 		s.Findings = append(s.Findings, e)
+		written[f.Fingerprint] = true
+	}
+	// carry over ignore markers for findings not seen this run so
+	// '@codetective ignore' survives scans where the finding is absent
+	for _, old := range prev.Findings {
+		if !old.Ignored || written[old.Fingerprint] {
+			continue
+		}
+		s.Findings = append(s.Findings, old)
 	}
 	sort.Slice(s.Findings, func(i, j int) bool {
 		return s.Findings[i].Fingerprint < s.Findings[j].Fingerprint
@@ -262,4 +279,54 @@ func (s *Store) TriageDrift(findings []model.Finding) (storedModel, storedHash, 
 		}
 	}
 	return storedModel, storedHash, curModel, curHash
+}
+
+// IgnoredFPs returns the set of fingerprints marked ignored.
+func IgnoredFPs(s *Store) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range s.Findings {
+		if e.Ignored {
+			out[e.Fingerprint] = true
+		}
+	}
+	return out
+}
+
+// WithoutIgnored drops findings whose fingerprint is marked ignored.
+func WithoutIgnored(findings []model.Finding, s *Store) []model.Finding {
+	ig := IgnoredFPs(s)
+	if len(ig) == 0 {
+		return findings
+	}
+	out := make([]model.Finding, 0, len(findings))
+	for _, f := range findings {
+		if !ig[f.Fingerprint] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Ignore upserts an ignore marker for fp into the store at path and
+// saves it. Existing entry metadata is preserved; a bare fp gets a
+// minimal entry.
+func Ignore(path, fp, commitSHA string) error {
+	s, err := Load(path)
+	if err != nil {
+		return err
+	}
+	for i := range s.Findings {
+		if s.Findings[i].Fingerprint == fp {
+			s.Findings[i].Ignored = true
+			s.Findings[i].LastSeen = commitSHA
+			return Save(path, s)
+		}
+	}
+	s.Findings = append(s.Findings, Entry{
+		Fingerprint: fp,
+		Ignored:     true,
+		FirstSeen:   commitSHA,
+		LastSeen:    commitSHA,
+	})
+	return Save(path, s)
 }

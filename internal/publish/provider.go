@@ -14,6 +14,10 @@ type ProviderClient interface {
 	// State is one of pending|success|failure|error; providers map it
 	// onto their native states.
 	Status(ctx context.Context, opts StatusOptions) error
+	// Reply posts a standalone comment on the target PR/MR — used for
+	// '@codetective' command responses. Unlike StickyComment it always
+	// creates a new comment.
+	Reply(ctx context.Context, body string) (Result, error)
 	// RunURL returns a human link back to the CI run, if known.
 	RunURL() string
 	// Capabilities reports which optional surfaces this client supports.

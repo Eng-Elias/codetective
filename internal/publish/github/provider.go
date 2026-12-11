@@ -3,6 +3,8 @@ package github
 import (
 	"context"
 
+	gogithub "github.com/google/go-github/v93/github"
+
 	"github.com/Eng-Elias/codetective/internal/cienv"
 	"github.com/Eng-Elias/codetective/internal/publish"
 	"github.com/Eng-Elias/codetective/internal/publish/registry"
@@ -16,7 +18,8 @@ var CapabilitiesGitHub = publish.Capabilities{Annotations: true, SARIFUpload: tr
 
 // client adapts the package-level GitHub publishers to publish.ProviderClient.
 type client struct {
-	target publish.Target
+	target     publish.Target
+	apiBaseURL string
 }
 
 func init() {
@@ -27,11 +30,10 @@ func init() {
 			return ResolveTarget(repoFlag, prFlag, tokenFlag)
 		},
 		NewClient: func(t publish.Target, apiBaseURL, version string) (publish.ProviderClient, error) {
-			// apiBaseURL/version travel inside publish.Options/StatusOptions
-			// (APIBaseURL/Version) — the client carries only the target.
-			_ = apiBaseURL
+			// apiBaseURL travels on the client for Reply; version travels
+			// inside publish.Options/StatusOptions.
 			_ = version
-			return &client{target: t}, nil
+			return &client{target: t, apiBaseURL: apiBaseURL}, nil
 		},
 	})
 }
@@ -46,6 +48,20 @@ func (c *client) StickyComment(ctx context.Context, markdown string, opts publis
 func (c *client) Status(ctx context.Context, opts publish.StatusOptions) error {
 	opts.Target = c.target
 	return PublishStatus(ctx, opts)
+}
+
+// Reply posts a standalone PR comment (command responses).
+func (c *client) Reply(ctx context.Context, body string) (publish.Result, error) {
+	gh, err := NewClient(c.target.Token, "dev", c.apiBaseURL)
+	if err != nil {
+		return publish.Result{}, err
+	}
+	comment, _, err := gh.Issues.CreateComment(ctx, c.target.Owner, c.target.Repo, c.target.PR,
+		gogithub.IssueCommentRequest{Body: body})
+	if err != nil {
+		return publish.Result{}, classifyAPIError(err)
+	}
+	return publish.Result{Action: "reply", Body: body, CommentID: comment.GetID(), URL: comment.GetHTMLURL()}, nil
 }
 
 // RunURL links back to the CI run when available (BUILD_URL on

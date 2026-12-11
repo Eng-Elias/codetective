@@ -289,6 +289,61 @@ A finding dropped by AI triage stays dropped across runs: the verdict is remembe
 
 `fpv1:` covers category + path + line (+ rule IDs for rule-granular categories). Moving a finding to a different line or file produces a **new** fingerprint — the old entry reports as fixed and the new one as new. This is intentional (location is part of identity) but means large refactors can look like churn; document it in team expectations.
 
+## PR commands (`@codetective`)
+
+PR/MR authors can steer codetective by commenting. `codetective command` parses the comment and replies via the same provider used for publishing.
+
+| Command | Effect |
+|---|---|
+| `@codetective review` | Acknowledged + `action:"scan"` in the JSON output — the workflow decides whether to re-run the scan |
+| `@codetective summary` | Same as `review`, for summary-only regeneration |
+| `@codetective ignore <fp>` | Persists an ignore marker into the baseline (`--baseline`/`CODETECTIVE_BASELINE`); the finding stays suppressed across re-scans |
+| `@codetective configuration` | Replies with the effective profile/fail_on/path_instructions summary |
+| `@codetective help` | Usage text |
+
+Malformed or unknown commands get a reply with the error plus the help text — never silence.
+
+**Security boundary:** the handler treats comment text as data only — it is parsed into a fixed action set, never eval'd, and never reaches config or shell. `issue_comment` workflows run on the *default branch's* workflow file, so a PR cannot change how commands are handled.
+
+### GitHub Actions: `issue_comment` trigger
+
+```yaml
+name: codetective-commands
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  command:
+    # Only PR comments; issues have no diff to review.
+    if: github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.23" }
+      - run: go build -o codetective ./cmd/codetective
+      - id: cmd
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./codetective command \
+            --event-file "$GITHUB_EVENT_PATH" \
+            --baseline codetective-baseline.json \
+            --sha "${{ github.event.pull_request.head.sha }}" \
+            | tee cmd.json
+          echo "action=$(jq -r .action cmd.json)" >> "$GITHUB_OUTPUT"
+      # action=scan → trigger your normal scan workflow (workflow_dispatch
+      # or a second job gated on steps.cmd.outputs.action == 'scan').
+```
+
+A simpler two-step variant: run `command --event-file` once, capture the JSON, and branch on `action` — `none` exits early, `scan` runs the scan job, `reply` is already posted.
+
+**Forked PRs:** `issue_comment` on a fork runs with the base repo's token permissions — replies post as the bot account where permitted; where the token is restricted the command still degrades to a reply attempt (`posted:false` + `error` in the JSON) rather than failing the workflow.
+
 ## Troubleshooting
 
 ### Forked pull requests do not receive comments or annotations

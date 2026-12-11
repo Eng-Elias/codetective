@@ -2,6 +2,8 @@ package review
 
 import (
 	"fmt"
+
+	"github.com/bmatcuk/doublestar/v4"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -155,4 +157,25 @@ func taskPrompt(skill Skill, blocks []string, totalFiles int) string {
 	}
 	b.WriteString("Use your read-only tools to inspect surrounding code when a finding needs verification. Cite NEW-file line numbers only.")
 	return b.String()
+}
+
+// matchAny reports whether path matches any glob (doublestar).
+func matchAny(patterns []string, path string) bool {
+	for _, p := range patterns {
+		if ok, err := doublestar.Match(p, path); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+// notesFor joins instruction texts whose glob matches path.
+func notesFor(notes []PathNote, path string) string {
+	var lines []string
+	for _, n := range notes {
+		if ok, err := doublestar.Match(n.Glob, path); err == nil && ok {
+			lines = append(lines, "- "+n.Text)
+		}
+	}
+	return strings.Join(lines, "\n")
 }

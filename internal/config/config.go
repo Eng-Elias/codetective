@@ -27,6 +27,13 @@ type Config struct {
 	Publish    Publish    `yaml:"publish"`
 	LLM        LLM        `yaml:"llm"`
 	Fix        Fix        `yaml:"fix"`
+	// Profile selects a review preset (chill|balanced|strict) mapping to
+	// skill selection, fail_on, and a severity floor. Explicit
+	// thresholds/flags still win over the preset.
+	Profile string `yaml:"profile"`
+	// PathInstructions are per-glob directives: skip excludes matching
+	// files from scanning/review; instruction feeds the AI-review prompt.
+	PathInstructions []PathInstruction `yaml:"path_instructions"`
 	// Warnings collects non-fatal config issues (e.g. key-shaped values
 	// found in the file). Populated by Load; printed by callers.
 	Warnings []string `yaml:"-"`
@@ -116,6 +123,15 @@ type Paths struct {
 	Exclude []string `yaml:"exclude"` // matching files are dropped
 }
 
+// PathInstruction is one per-glob directive. Skip drops matching files
+// from scan scope and post-scan filtering; Instruction is free text
+// appended to the AI-review prompt for matching files.
+type PathInstruction struct {
+	Path        string `yaml:"path"`
+	Skip        bool   `yaml:"skip"`
+	Instruction string `yaml:"instruction"`
+}
+
 type Report struct {
 	Format string `yaml:"format"` // markdown|json|sarif
 	Output string `yaml:"output"` // file path, "" = stdout
@@ -171,6 +187,12 @@ func Load(repoRoot string) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
+	// Profile preset supplies fail_on only when the yaml did not set
+	// thresholds.fail_on explicitly — env/flag overrides still apply
+	// later via ApplyEnv/ApplyFlags.
+	if spec, err := cfg.ResolveProfile(); err == nil && spec.FailOn != "" && !yamlHasKey(data, "thresholds", "fail_on") {
+		cfg.Thresholds.FailOn = spec.FailOn
+	}
 	cfg.LLM.BaseURLFromFile = cfg.LLM.BaseURL != ""
 	cfg.LLM.APIKeyEnvFromFile = cfg.LLM.APIKeyEnv != ""
 	cfg.Warnings = secretWarnings(data)
@@ -179,6 +201,27 @@ func Load(repoRoot string) (*Config, error) {
 			"scanners.args forwards extra arguments to scanner binaries — review before running on untrusted pull requests")
 	}
 	return cfg, nil
+}
+
+// yamlHasKey reports whether a nested yaml key path exists in raw
+// config bytes (e.g. "thresholds", "fail_on").
+func yamlHasKey(data []byte, path ...string) bool {
+	var raw any
+	if yaml.Unmarshal(data, &raw) != nil {
+		return false
+	}
+	cur := raw
+	for _, k := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return false
+		}
+		cur, ok = m[k]
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ApplyEnv applies CODETECTIVE_* environment overrides.

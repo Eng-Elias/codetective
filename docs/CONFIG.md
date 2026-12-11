@@ -124,6 +124,34 @@ When `true` and GitHub code scanning did not successfully consume SARIF, finding
 
 Upload failures are warnings and never change the scan exit code.
 
+### `profile: string`
+
+Review preset — `chill` | `balanced` (default) | `strict`. Maps to skill selection, `fail_on`, and a severity floor:
+
+| Profile | Skills | `fail_on` | Severity floor |
+|---|---|---|---|
+| `chill` | security, performance, correctness (no style) | `high` | critical+high only |
+| `balanced` | all | config/default (`high`) | none |
+| `strict` | all (incl. style) | `medium` — fix-now gate | none |
+
+Explicit `thresholds.fail_on` and `--skills`/`--fail-on` flags always win over the preset. Unknown profile names are a config error, not a silent fallback.
+
+### `path_instructions: []`
+
+Per-glob directives that steer scanning and the AI review without touching workflow YAML:
+
+```yaml
+path_instructions:
+  - path: "docs/**"
+    skip: true                              # drop matching files entirely
+  - path: "src/auth/**"
+    instruction: "focus on auth bypass and session handling"
+```
+
+- `skip: true` — matching files are excluded from scanner scope, post-scan finding filtering, and AI-review diff sections.
+- `instruction:` — free text appended to the AI-review prompt for matching files ("Path instructions for this file:"). Combine with `skip: true` is allowed but skip wins for filtering.
+- Globs are doublestar patterns against repo-relative paths. Each entry needs `path` plus `skip` or `instruction`.
+
 ## Environment overrides
 
 | Variable | Overrides |
