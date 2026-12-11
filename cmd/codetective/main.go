@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Eng-Elias/codetective/internal/baseline"
 	"github.com/Eng-Elias/codetective/internal/cienv"
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
@@ -70,6 +71,8 @@ func rootCmd() *cobra.Command {
 func scanCmd() *cobra.Command {
 	var base, head, format, scannerSel, failOn, sarifOutput, outputPath string
 	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode, checkName string
+	var baselinePath, baselineRef, failOnScope string
+	var updateBaseline, reTriage bool
 	var apiKeyEnv string
 	var prNumber, maxLLMCalls, maxLLMTokens int
 	var fullScan, verbose, dryRun, annotationsEnabled, aiReview, showDropped bool
@@ -112,6 +115,17 @@ func scanCmd() *cobra.Command {
 			}
 			if _, err := validateAIFlags(cfg, aiReview, fullScan, base, triageMode); err != nil {
 				return err
+			}
+			// CODETECTIVE_BASELINE env is the CI-friendly way to enable
+			// baseline tracking without repeating the flag.
+			if baselinePath == "" {
+				baselinePath = os.Getenv("CODETECTIVE_BASELINE")
+			}
+			if updateBaseline && baselinePath == "" {
+				return fmt.Errorf("--update-baseline requires --baseline <path> (or CODETECTIVE_BASELINE)")
+			}
+			if failOnScope != "" && failOnScope != "new" && failOnScope != "all" {
+				return fmt.Errorf("--fail-on-scope %q invalid — use new|all", failOnScope)
 			}
 
 			// --publish "" and "auto" auto-detect the provider from CI
@@ -280,12 +294,81 @@ func scanCmd() *cobra.Command {
 			if res.DiffMap != nil {
 				scope = "added"
 			}
-			if err := writeOutputAndPublish(cmd.Context(), res.Merged, res.Visible, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput, Narrative: res.Narrative, ShowDropped: showDropped}, publishOpts, res.DiffMap); err != nil {
+
+			// Baseline: load remembered state, restore triage verdicts
+			// this run did not re-decide, and diff new/existing/fixed.
+			// Deltas classify over res.Merged (incl. dropped) so hidden
+			// findings never look "fixed".
+			var blStore *baseline.Store
+			var delta *baseline.Delta
+			if baselinePath != "" {
+				var err error
+				if baselineRef != "" {
+					blStore, err = baseline.LoadGit(repoRoot, baselineRef, baselinePath)
+				} else {
+					blStore, err = baseline.Load(baselinePath)
+				}
+				if err != nil {
+					return err
+				}
+				// drift check runs BEFORE verdict restore so only this
+				// run's fresh verdicts count as "current" provenance
+				if sm, sh, cm, ch := blStore.TriageDrift(res.Merged); sm != "" && cm != "" && (sm != cm || sh != ch) {
+					fmt.Fprintf(os.Stderr, "⚠ baseline triage drift: stored model=%s prompt=%s, current model=%s prompt=%s — remembered verdicts may be stale\n",
+						sm, shortHash(sh), cm, shortHash(ch))
+				}
+				if !reTriage {
+					if n := baseline.RestoreVerdicts(res.Merged, blStore); n > 0 {
+						if verbose {
+							fmt.Fprintf(os.Stderr, "▸ baseline: restored %d triage verdict(s)\n", n)
+						}
+						res.Visible = model.VisibleFindings(res.Merged)
+					}
+				} else if verbose {
+					fmt.Fprintln(os.Stderr, "▸ baseline: --re-triage set — remembered verdicts ignored")
+				}
+				delta = blStore.Compare(res.Merged)
+				if verbose {
+					fmt.Fprintf(os.Stderr, "▸ baseline: %d new, %d existing, %d fixed\n",
+						len(delta.New), len(delta.Existing), len(delta.Fixed))
+				}
+			}
+
+			// fail_on scope: with a baseline, gate on NEW findings by
+			// default so pre-existing debt doesn't fail every run;
+			// --fail-on-scope all restores the old behavior.
+			gateFindings := res.Visible
+			if delta != nil {
+				switch failOnScope {
+				case "", "new":
+					gateFindings = nil
+					for _, f := range res.Visible {
+						if delta.IsNew(f.Fingerprint) {
+							gateFindings = append(gateFindings, f)
+						}
+					}
+				}
+			}
+
+			if err := writeOutputAndPublish(cmd.Context(), res.Merged, res.Visible, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput, Narrative: res.Narrative, ShowDropped: showDropped, Baseline: delta}, publishOpts, res.DiffMap); err != nil {
 				return err
 			}
 
-			shouldFail := cfg.ShouldFail(res.Visible)
-			publishCheck(res.Visible)
+			if updateBaseline {
+				writePath := baselinePath
+				if baselineRef != "" {
+					writePath = filepath.Join(repoRoot, filepath.FromSlash(baselinePath))
+				}
+				commitSHA := resolveCommitSHA(repoRoot, head)
+				ns := baseline.FromFindings(res.Merged, commitSHA, blStore)
+				if err := baseline.Save(writePath, ns); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "▸ baseline updated: %s (%d findings)\n", writePath, len(ns.Findings))
+			}
+
+			shouldFail := cfg.ShouldFail(gateFindings)
+			publishCheck(gateFindings)
 
 			// exit codes: 0 clean/below threshold, 1 findings >= fail_on
 			if shouldFail {
@@ -322,6 +405,11 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&skillsSel, "skills", "", "AI review personas, comma-separated (default: all — security,performance,correctness,style)")
 	cmd.Flags().StringVar(&triageMode, "triage", "auto", "AI report reviewer: auto (on when llm: configured)|on|off")
 	cmd.Flags().BoolVar(&showDropped, "show-dropped", false, "include AI-triaged (dropped) findings in the report audit view")
+	cmd.Flags().StringVar(&baselinePath, "baseline", "", "baseline file for new/existing/fixed deltas (env: CODETECTIVE_BASELINE)")
+	cmd.Flags().StringVar(&baselineRef, "baseline-ref", "", "read baseline from a git ref instead of the working tree (e.g. origin/main)")
+	cmd.Flags().BoolVar(&updateBaseline, "update-baseline", false, "write the updated baseline after scanning (requires --baseline)")
+	cmd.Flags().BoolVar(&reTriage, "re-triage", false, "ignore triage verdicts remembered in the baseline")
+	cmd.Flags().StringVar(&failOnScope, "fail-on-scope", "", "fail_on applies to new findings only (new) or all (all); default: new with --baseline, all without")
 	return cmd
 }
 
@@ -333,6 +421,7 @@ type outputMeta struct {
 	SARIFOutput string
 	Narrative   string // AI triage "what matters" (empty when off)
 	ShowDropped bool   // --show-dropped audit view
+	Baseline    *baseline.Delta
 }
 
 func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) error {
@@ -390,7 +479,7 @@ func renderMarkdown(merged []model.Finding, meta outputMeta) string {
 	if meta.Scope == "added" && meta.Base != "" {
 		target = meta.Base + "…" + meta.Head
 	}
-	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope, Narrative: meta.Narrative, ShowDropped: meta.ShowDropped})
+	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope, Narrative: meta.Narrative, ShowDropped: meta.ShowDropped, Baseline: meta.Baseline})
 }
 
 // writeOutputAndPublish renders the primary output (all findings —
@@ -508,6 +597,14 @@ func resolveCommitSHA(repoRoot, head string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// shortHash truncates a prompt/content hash for warning display.
+func shortHash(s string) string {
+	if len(s) > 12 {
+		return s[:12] + "…"
+	}
+	return s
 }
 
 func installScannersCmd() *cobra.Command {

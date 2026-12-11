@@ -257,6 +257,38 @@ Publishing never masks scan results:
 - The Jenkinsfile binds the SCM token via `withCredentials` (masked in logs) and exports it under both `GITHUB_TOKEN` and `GITLAB_TOKEN` — whichever provider auto-detects picks its own var.
 - `gl-code-quality-report.json` is written to the repo root on GitLab publishes; archive it as a Jenkins artifact (the Jenkinsfile does) — the GitLab code-quality widget only consumes it on GitLab CI.
 
+## Baseline: new / existing / fixed across runs
+
+A scanner reports what is wrong *now*; a tracker also says what *changed*. `--baseline` persists finding fingerprints (`fpv1:`) plus triage verdicts in `codetective-baseline.json`, so re-runs show `🆕 N new · M existing · ✅ K fixed`, mark new findings, and list resolved ones.
+
+```sh
+codetective scan . --baseline codetective-baseline.json --update-baseline
+```
+
+| Flag / env | Meaning |
+|---|---|
+| `--baseline <path>` / `CODETECTIVE_BASELINE` | Baseline file to compare against (missing file = empty baseline) |
+| `--baseline-ref <ref>` | Read the baseline from `git show <ref>:<path>` instead of the working tree |
+| `--update-baseline` | Write the updated store after scanning (requires `--baseline`) |
+| `--re-triage` | Ignore verdicts remembered in the baseline — force fresh triage decisions |
+| `--fail-on-scope new\|all` | `fail_on` gates on new findings only (`new`, the default with `--baseline`) or everything (`all`) |
+
+The store records `first_seen`/`last_seen` commit SHAs per finding and `triage_model`/`prompt_hash` provenance — a drift warning prints when remembered verdicts came from a different model or prompt.
+
+### CI persistence patterns
+
+- **Artifact/cache (default recommendation):** keep the baseline outside the repo — `--baseline /cache/codetective-baseline.json --update-baseline`, then upload/download it as a CI artifact or cache entry keyed by branch. Works on every CI with no repo changes.
+- **Committed baseline:** check `codetective-baseline.json` into the repo. PR pipelines read the base branch's copy with `--baseline codetective-baseline.json --baseline-ref origin/main` and write the updated file with `--update-baseline`; the baseline diff then appears in the PR itself. Merge the updated file (or let a bot commit it) to keep history.
+- **Scan-only:** omit `--baseline` entirely — behavior is identical to before.
+
+### Triage interaction
+
+A finding dropped by AI triage stays dropped across runs: the verdict is remembered by fingerprint and restored onto findings the current run did not re-triage. `--re-triage` skips the restore so every finding gets a fresh verdict (use after changing the triage model/prompt). Note that verdicts are model-dependent — the drift warning fires when `triage_model`/`prompt_hash` change.
+
+### Fingerprint stability
+
+`fpv1:` covers category + path + line (+ rule IDs for rule-granular categories). Moving a finding to a different line or file produces a **new** fingerprint — the old entry reports as fixed and the new one as new. This is intentional (location is part of identity) but means large refactors can look like churn; document it in team expectations.
+
 ## Troubleshooting
 
 ### Forked pull requests do not receive comments or annotations
