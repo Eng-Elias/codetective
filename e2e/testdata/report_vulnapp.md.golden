@@ -1,6 +1,6 @@
 ## 🔍 Scan Report
 
-**Target:** `vulnapp` · **Scope:** full · **Findings:** 11
+**Target:** `vulnapp` · **Scope:** full · **Findings:** 11 · ruleset `0.5.0`
 
 | Category | Critical | High | Medium | Low |
 |---|---|---|---|---|

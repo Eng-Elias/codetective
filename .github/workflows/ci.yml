@@ -71,3 +71,25 @@ jobs:
         run: |
           docker run --rm codetective:ci list-scanners
           docker run --rm -v "$PWD:/scan" codetective:ci scan /scan/e2e/fixtures/vulnapp --scanners opengrep --fail-on never --full-scan >/dev/null
+
+  # Release-pipeline dry run on every PR — catches goreleaser config and
+  # cross-compile breakage before a tag is ever cut. Snapshot mode skips
+  # signing (needs release OIDC), docker, and all publishing.
+  release-dry-run:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: "1.26.0"
+          cache: false
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a
+        with:
+          distribution: goreleaser
+          version: v2.20.3
+          args: release --snapshot --clean --skip=sign,docker

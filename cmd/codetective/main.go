@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -436,6 +437,10 @@ type outputMeta struct {
 	Baseline    *baseline.Delta
 }
 
+// rulesetV is resolved once per process — rules/VERSION next to the
+// packaged ruleset (or the repo's rules/ in dev).
+var rulesetV = sync.OnceValue(rulesetVersion)
+
 func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) error {
 	format := cfg.Report.Format
 	if format == "" {
@@ -457,7 +462,7 @@ func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) er
 	case "sarif":
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		writeErr = enc.Encode(report.SARIFDocument(model.VisibleFindings(merged), version))
+		writeErr = enc.Encode(report.SARIFDocument(model.VisibleFindings(merged), version, rulesetVersion()))
 	default:
 		fmt.Fprint(out, renderMarkdown(merged, meta))
 	}
@@ -480,7 +485,7 @@ func writeSARIFFile(path string, findings []model.Finding) error {
 	defer f.Close()
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(report.SARIFDocument(findings, version)); err != nil {
+	if err := enc.Encode(report.SARIFDocument(findings, version, rulesetVersion())); err != nil {
 		return fmt.Errorf("sarif output: %w", err)
 	}
 	return nil
@@ -491,7 +496,7 @@ func renderMarkdown(merged []model.Finding, meta outputMeta) string {
 	if meta.Scope == "added" && meta.Base != "" {
 		target = meta.Base + "…" + meta.Head
 	}
-	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope, Narrative: meta.Narrative, ShowDropped: meta.ShowDropped, Baseline: meta.Baseline})
+	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope, Narrative: meta.Narrative, ShowDropped: meta.ShowDropped, Baseline: meta.Baseline, RulesetVersion: rulesetV()})
 }
 
 // writeOutputAndPublish renders the primary output (all findings —
@@ -548,7 +553,7 @@ func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding,
 	caps := client.Capabilities()
 	sarifUploaded := false
 	if caps.SARIFUpload && cfg.Publish.SARIFUpload != "never" {
-		sarifJSON, err := json.Marshal(report.SARIFDocument(visible, version))
+		sarifJSON, err := json.Marshal(report.SARIFDocument(visible, version, rulesetVersion()))
 		if err != nil {
 			return fmt.Errorf("sarif upload render: %w", err)
 		}
@@ -751,6 +756,25 @@ func findRulesDirs(repoRoot string) ([]string, error) {
 		return nil, fmt.Errorf("ruleset dir not found (looked in: %v)", candidates)
 	}
 	return found, nil
+}
+
+// rulesetVersion reads rules/VERSION from the same candidate locations
+// as findRulesDirs (exe-adjacent first — the packaged ruleset is the one
+// we version; repo-local rules are user additions). "" → "unknown".
+func rulesetVersion() string {
+	candidates := []string{}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "rules", "VERSION"))
+	}
+	candidates = append(candidates, "rules/VERSION")
+	for _, c := range candidates {
+		if raw, err := os.ReadFile(c); err == nil {
+			if v := strings.TrimSpace(string(raw)); v != "" {
+				return v
+			}
+		}
+	}
+	return "unknown"
 }
 
 func printJSON(out *os.File, findings []model.Finding) error {

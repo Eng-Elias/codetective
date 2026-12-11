@@ -24,10 +24,17 @@ type sarifTool struct {
 }
 
 type sarifDriver struct {
-	Name           string      `json:"name"`
-	Version        string      `json:"version"`
-	InformationURI string      `json:"informationUri"`
-	Rules          []sarifRule `json:"rules"`
+	Name           string           `json:"name"`
+	Version        string           `json:"version"`
+	InformationURI string           `json:"informationUri"`
+	Rules          []sarifRule      `json:"rules"`
+	Properties     sarifDriverProps `json:"properties,omitempty"`
+}
+
+// sarifDriverProps carries codetective-specific driver metadata —
+// ruleset_version pins the bundled ruleset for reproducibility/support.
+type sarifDriverProps struct {
+	RulesetVersion string `json:"ruleset_version,omitempty"`
 }
 
 type sarifRule struct {
@@ -82,7 +89,7 @@ type sarifResProps struct {
 
 // SARIFDocument builds the normalized SARIF document. Findings must be
 // pre-sorted (model.Dedupe already does this) for deterministic output.
-func SARIFDocument(findings []model.Finding, version string) sarifDoc {
+func SARIFDocument(findings []model.Finding, version, rulesetVersion string) sarifDoc {
 	rules := map[string]bool{}
 	var ruleList []sarifRule
 	var results []sarifResult
@@ -140,6 +147,7 @@ func SARIFDocument(findings []model.Finding, version string) sarifDoc {
 				Version:        version,
 				InformationURI: "https://github.com/Eng-Elias/codetective",
 				Rules:          ruleList,
+				Properties:     sarifDriverProps{RulesetVersion: rulesetVersion},
 			}},
 			Results: results,
 		}},

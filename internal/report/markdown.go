@@ -19,6 +19,9 @@ type Meta struct {
 	// ShowDropped appends the triage-dropped findings section (the
 	// --show-dropped audit view). Dropped findings are always in JSON.
 	ShowDropped bool
+	// RulesetVersion pins the bundled ruleset (rules/VERSION) for
+	// reproducibility and support debugging; "" = unknown/unversioned.
+	RulesetVersion string
 	// Baseline, when non-nil, renders new/existing/fixed delta counts,
 	// marks new findings, and lists resolved entries.
 	Baseline *baseline.Delta
@@ -76,6 +79,9 @@ func Markdown(findings []model.Finding, meta Meta) string {
 	}
 	findingCount := len(visible) + len(unsure)
 	header := fmt.Sprintf("**Target:** `%s` · **Scope:** %s · **Findings:** %d", target, scope, findingCount)
+	if meta.RulesetVersion != "" && meta.RulesetVersion != "unknown" {
+		header += fmt.Sprintf(" · ruleset `%s`", meta.RulesetVersion)
+	}
 	if len(dropped) > 0 {
 		header += fmt.Sprintf(" · %d set aside by AI review", len(dropped))
 	}

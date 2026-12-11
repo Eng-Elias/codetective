@@ -153,6 +153,8 @@ docker run --rm \
 
 The image is platform-agnostic: the same binary auto-detects GitHub vs GitLab from CI environment variables, so GitLab CI, Jenkins, or any Docker-capable CI can run it unchanged — see the platform examples below.
 
+For air-gapped/isolated networks, build with `--build-arg TRIVY_AIRGAP=true` to bake the trivy vulnerability DB into the image — see [`docs/AIRGAP.md`](AIRGAP.md).
+
 ## GitLab CI example
 
 On merge-request pipelines codetective auto-detects GitLab (`--publish` defaults to `auto`) and publishes:

@@ -35,6 +35,16 @@ Prerelease tags such as `vX.Y.Z-rc.N` may be cut from `dev` only when intentiona
    - `docs/CI.md`
    - `docs/examples/codetective-gitlab-ci.yml`
    - `docs/examples/Jenkinsfile`
+   - `rules/VERSION` — the bundled ruleset version, stamped into reports
+     as `ruleset_version` (markdown header + SARIF driver properties).
+     Bump independently when only rules changed.
+
+   Generate the changelog fragment with git-cliff (`cliff.toml` is
+   committed):
+
+   ```sh
+   git cliff --latest --strip header
+   ```
 
 3. Verify locally:
 
@@ -75,6 +85,58 @@ ghcr.io/eng-elias/codetective:latest   # moving latest-stable tag
 ```
 
 Recommend `vX.Y.Z` or a digest for reproducible CI. Moving tags are convenience channels.
+
+## Release artifacts
+
+Every tag release also publishes, per archive:
+
+- `checksums.txt` — SHA256 for all archives
+- `*.spdx.json` / `*.cyclonedx.json` — SBOMs (syft, SPDX + CycloneDX)
+- `*.sig` + `*.pem` — cosign **keyless** signatures (Fulcio/Rekor via
+  GitHub OIDC; the release workflow grants `id-token: write`)
+
+The `release-dry-run` job in `ci.yml` runs
+`goreleaser release --snapshot --clean --skip=sign,docker` on every PR,
+so goreleaser config and cross-compile breakage surfaces before tagging.
+
+### Verifying signatures and SBOMs
+
+```sh
+# cosign keyless verify — identity is the release workflow's OIDC cert
+cosign verify-blob --bundle <asset>.sigstore.json \
+  --certificate-identity-regexp 'https://github.com/Eng-Elias/codetective/.*' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  <asset>
+
+# SBOM sanity check
+grype sbom:<asset>.spdx.json   # or: syft convert <asset>.cyclonedx.json -o spdx-json
+```
+
+## Channels
+
+GitHub Releases + the GHCR image ship automatically with the tag — they
+land first because package managers have human-review latency.
+
+Homebrew/scoop/winget automation is **not wired into goreleaser yet** —
+the tap/bucket repos don't exist and winget requires a PR to
+`microsoft/winget-pkgs`. Until then:
+
+- **Homebrew**: once `Eng-Elias/homebrew-tap` exists, add the `brews:`
+  block (template in git history / ask) or hand-fill
+  `packaging/homebrew/codetective.rb` with the release URL + sha256 and
+  PR the tap.
+- **Scoop**: same pattern with `packaging/scoop/codetective.json` and a
+  bucket repo.
+- **winget**: manifest PR to `microsoft/winget-pkgs` pointing at the
+  GitHub release zip — manual per release.
+- **.deb/.rpm**: optional; add an `nfpms` goreleaser section on demand —
+  archives already bundle `rules/`.
+
+## Air-gapped installs
+
+`docs/AIRGAP.md` covers the offline kit: `TRIVY_AIRGAP=true` image build
+(bakes the trivy DB), image tarball transfer, mirrored DB layout, and a
+`--network none` verification recipe.
 
 ## Engine verification
 

@@ -10,9 +10,9 @@ import (
 // ProfileSpec is the resolved effect of a review profile preset.
 type ProfileSpec struct {
 	Name        string
-	Skills      string          // comma-separated skill ids; "" = all
-	FailOn      string          // "" = keep config/default
-	MinSeverity model.Severity  // findings below this are dropped; "" = no floor
+	Skills      string         // comma-separated skill ids; "" = all
+	FailOn      string         // "" = keep config/default
+	MinSeverity model.Severity // findings below this are dropped; "" = no floor
 }
 
 // profilePresets maps profile names to their spec. Explicit config
@@ -29,7 +29,7 @@ var profilePresets = map[string]ProfileSpec{
 	},
 	"strict": {
 		Name:   "strict",
-		Skills: "", // all skills incl. style
+		Skills: "",       // all skills incl. style
 		FailOn: "medium", // fix-now gate
 	},
 }
