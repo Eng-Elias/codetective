@@ -299,13 +299,15 @@ PR/MR authors can steer codetective by commenting. `codetective command` parses 
 |---|---|
 | `@codetective review` | Acknowledged + `action:"scan"` in the JSON output — the workflow decides whether to re-run the scan |
 | `@codetective summary` | Same as `review`, for summary-only regeneration |
-| `@codetective ignore <fp>` | Persists an ignore marker into the baseline (`--baseline`/`CODETECTIVE_BASELINE`); the finding stays suppressed across re-scans |
+| `@codetective ignore <fp>` | Persists an ignore marker into the baseline file (`--baseline`/`CODETECTIVE_BASELINE`); the finding stays suppressed across re-scans. Requires a trusted author — see below |
 | `@codetective configuration` | Replies with the effective profile/fail_on/path_instructions summary |
 | `@codetective help` | Usage text |
 
 Malformed or unknown commands get a reply with the error plus the help text — never silence.
 
 **Security boundary:** the handler treats comment text as data only — it is parsed into a fixed action set, never eval'd, and never reaches config or shell. `issue_comment` workflows run on the *default branch's* workflow file, so a PR cannot change how commands are handled.
+
+**Who may run commands:** `ignore` mutates persisted state, so on GitHub `--event-file` payloads the engine refuses it unless `comment.author_association` is `OWNER`, `MEMBER`, or `COLLABORATOR` (pass `--allow-any-author` to override after your workflow has verified permissions itself). For `--body`/GitLab flows there is no association to check — **your pipeline must verify the commenter has write access** before invoking `command` (e.g. GitHub: gate on `author_association` or the collaborator permission API; GitLab: check the note author's access level ≥ Maintainer/Developer as appropriate). Without this, anyone could `@codetective ignore` real findings on a fork PR.
 
 ### GitHub Actions: `issue_comment` trigger
 
@@ -344,11 +346,17 @@ jobs:
 
 A simpler two-step variant: run `command --event-file` once, capture the JSON, and branch on `action` — `none` exits early, `scan` runs the scan job, `reply` is already posted.
 
-**Persisting `ignore` via `actions/cache`:** `issue_comment` is a low-trust trigger, so GitHub gives the job **read-only cache access by default** (`Cache mode: read` in the job log) — `actions/cache/save` fails with a warning and the ignore marker is silently dropped. To persist ignores, either:
+**Persisting `ignore` — `actions/cache` cannot do it.** Two separate GitHub behaviors combine to make the obvious approach fail:
 
-- declare `cache-mode: write` on the job (opts out of the poisoning guard — acceptable here because the handler only appends fingerprint markers and never evals comment text), or
-- use the committed-baseline pattern (`--baseline-ref`) so ignores land in the repo via a normal push/PR, or
-- store ignores in a separate medium (artifact upload, issue labels, etc.).
+1. `issue_comment` is a low-trust trigger → the job gets **read-only cache access** (`Cache mode: read`), so `actions/cache/save` is silently dropped unless you set `cache-mode: write`.
+2. Even with `cache-mode: write`, **caches are branch-scoped**: `issue_comment` runs on the *default branch* while `pull_request` scans run in the *PR's* cache scope, and the two cannot see each other's entries. An ignore written by the command workflow is invisible to the scan workflow (and vice versa).
+
+The pattern that works: keep ignore markers in a **small baseline-format file committed to the default branch** (e.g. `.codetective-ignores.json`), which every workflow can read via the contents API regardless of cache scope:
+
+- **Command workflow:** fetch the file (`gh api repos/{repo}/contents/.codetective-ignores.json?ref=<default-branch>`), run `codetective command --baseline .codetective-ignores.json`, and commit the result back with `contents: write` (the Contents API `PUT` needs the blob `sha` on updates; retry once on 409).
+- **Scan workflow:** after restoring its own baseline cache, fetch the same file and merge the `ignored:true` entries into the baseline before scanning (rich entries keep their metadata; bare markers are appended). The merged baseline then round-trips through `--update-baseline`, so markers also persist inside the PR-scoped cache.
+
+Only `ignored:true` entries matter in the ignores file — finding history (for 🆕/existing/✅ deltas) can stay in the cache/committed baseline of your choice. A working reference implementation lives in the `codetective-e2e-test` repo's `codetective-commands.yml` / `codetective-v05.yml` workflows.
 
 **Forked PRs:** `issue_comment` on a fork runs with the base repo's token permissions — replies post as the bot account where permitted; where the token is restricted the command still degrades to a reply attempt (`posted:false` + `error` in the JSON) rather than failing the workflow.
 

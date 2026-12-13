@@ -33,7 +33,8 @@ type commandResult struct {
 // pass --body directly.
 type ghEvent struct {
 	Comment struct {
-		Body string `json:"body"`
+		Body              string `json:"body"`
+		AuthorAssociation string `json:"author_association"`
 	} `json:"comment"`
 	Issue struct {
 		Number int `json:"number"`
@@ -58,6 +59,7 @@ func commandCmd() *cobra.Command {
 		configDir    string
 		shaFlag      string
 		dryRun       bool
+		anyAuthor    bool
 	)
 	cmd := &cobra.Command{
 		Use:   "command",
@@ -78,7 +80,7 @@ JSON 'posted'/'error' fields rather than rely on the exit code.`,
 				body: bodyFlag, eventFile: eventFile, repo: repoFlag,
 				pr: prFlag, provider: providerFlag, token: tokenFlag,
 				baseline: baselineFlag, configDir: configDir, sha: shaFlag,
-				dryRun: dryRun,
+				dryRun: dryRun, anyAuthor: anyAuthor,
 			})
 		},
 	}
@@ -92,17 +94,18 @@ JSON 'posted'/'error' fields rather than rely on the exit code.`,
 	cmd.Flags().StringVar(&configDir, "config", ".", "repo root for codetective.yaml ('configuration' command)")
 	cmd.Flags().StringVar(&shaFlag, "sha", "", "commit SHA recorded as last_seen for 'ignore'")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "compute the reply but do not post it")
+	cmd.Flags().BoolVar(&anyAuthor, "allow-any-author", false, "skip the author_association check for 'ignore' (workflow already verified permissions)")
 	return cmd
 }
 
 type commandOpts struct {
 	body, eventFile, repo, provider, token, baseline, configDir, sha string
 	pr                                                               int
-	dryRun                                                           bool
+	dryRun, anyAuthor                                                bool
 }
 
 func runCommand(o commandOpts) error {
-	body, repo, pr, err := resolveCommandInput(o)
+	body, repo, pr, authorAssoc, err := resolveCommandInput(o)
 	if err != nil {
 		return err
 	}
@@ -129,7 +132,16 @@ func runCommand(o commandOpts) error {
 		res.Reply = fmt.Sprintf("**codetective** — queued a fresh %s. Results will appear on the next scan.", parsed.Action)
 	case parsed.Action == commands.ActionIgnore:
 		res.Action = "reply"
-		res.Reply = ignoreReply(o, parsed.Arg)
+		// 'ignore' mutates persisted state — on GitHub event payloads,
+		// require a trusted author_association so external commenters
+		// cannot suppress findings on fork PRs. --body/GitLab flows carry
+		// no association; the workflow must enforce permissions itself
+		// (or pass --allow-any-author after checking).
+		if !o.anyAuthor && o.eventFile != "" && !trustedAuthorAssoc(authorAssoc) {
+			res.Reply = "**codetective** — sorry, `@codetective ignore` requires write access to this repository."
+		} else {
+			res.Reply = ignoreReply(o, parsed.Arg)
+		}
 	}
 
 	if res.Reply != "" && !o.dryRun {
@@ -147,22 +159,25 @@ func runCommand(o commandOpts) error {
 }
 
 // resolveCommandInput pulls the comment body plus repo/PR hints from
-// --body or a GitHub issue_comment webhook payload.
-func resolveCommandInput(o commandOpts) (body, repo string, pr int, err error) {
+// --body or a GitHub issue_comment webhook payload. authorAssoc is the
+// comment's author_association ("" when --body was used or the payload
+// lacks it).
+func resolveCommandInput(o commandOpts) (body, repo string, pr int, authorAssoc string, err error) {
 	repo, pr = o.repo, o.pr
 	body = strings.TrimSpace(o.body)
 	if o.eventFile != "" {
 		raw, rerr := os.ReadFile(o.eventFile)
 		if rerr != nil {
-			return "", "", 0, fmt.Errorf("read --event-file: %w", rerr)
+			return "", "", 0, "", fmt.Errorf("read --event-file: %w", rerr)
 		}
 		var ev ghEvent
 		if jerr := json.Unmarshal(raw, &ev); jerr != nil {
-			return "", "", 0, fmt.Errorf("parse --event-file: %w", jerr)
+			return "", "", 0, "", fmt.Errorf("parse --event-file: %w", jerr)
 		}
 		if body == "" {
 			body = ev.Comment.Body
 		}
+		authorAssoc = ev.Comment.AuthorAssociation
 		if repo == "" {
 			repo = ev.Repository.FullName
 		}
@@ -186,7 +201,17 @@ func resolveCommandInput(o commandOpts) (body, repo string, pr int, err error) {
 			}
 		}
 	}
-	return body, repo, pr, nil
+	return body, repo, pr, authorAssoc, nil
+}
+
+// trustedAuthorAssoc reports whether a GitHub author_association value
+// denotes a repo member allowed to mutate codetective state.
+func trustedAuthorAssoc(assoc string) bool {
+	switch strings.ToUpper(strings.TrimSpace(assoc)) {
+	case "OWNER", "MEMBER", "COLLABORATOR":
+		return true
+	}
+	return false
 }
 
 // postReply resolves a provider client and posts the reply comment.
