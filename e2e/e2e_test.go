@@ -28,7 +28,7 @@ func TestReportSnapshot(t *testing.T) {
 
 	// scan opengrep only — trivy/zizmor hit network/db and aren't
 	// deterministic across environments
-	scan := exec.Command(bin, "scan", fixture, "--scanners", "opengrep", "--fail-on", "never", "--full-scan")
+	scan := exec.Command(bin, "scan", fixture, "--scanners", "opengrep", "--fail-on", "never", "--full-scan", "--publish", "none")
 	scan.Dir = root // rules dir resolution: cwd/rules fallback
 	out, err := scan.CombinedOutput()
 	if err != nil {
@@ -77,7 +77,7 @@ func TestExitCodes(t *testing.T) {
 	fixture := filepath.Join(root, "e2e", "fixtures", "vulnapp")
 
 	// findings exist at high → default fail_on=high → exit 1
-	scan := exec.Command(bin, "scan", fixture, "--scanners", "opengrep", "--full-scan")
+	scan := exec.Command(bin, "scan", fixture, "--scanners", "opengrep", "--full-scan", "--publish", "none")
 	scan.Dir = root
 	scan.Run()
 	if scan.ProcessState.ExitCode() != 1 {
@@ -85,7 +85,7 @@ func TestExitCodes(t *testing.T) {
 	}
 
 	// fail-on never → exit 0
-	scan2 := exec.Command(bin, "scan", fixture, "--scanners", "opengrep", "--fail-on", "never", "--full-scan")
+	scan2 := exec.Command(bin, "scan", fixture, "--scanners", "opengrep", "--fail-on", "never", "--full-scan", "--publish", "none")
 	scan2.Dir = root
 	scan2.Run()
 	if scan2.ProcessState.ExitCode() != 0 {
