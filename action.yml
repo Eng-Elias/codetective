@@ -54,6 +54,26 @@ inputs:
     description: Scan the full repository instead of diff-scoping to the pull request
     required: false
     default: "false"
+  baseline:
+    description: Path to a codetective baseline file; enables new/existing/fixed delta tracking
+    required: false
+    default: ""
+  update_baseline:
+    description: Record the current scan into the baseline file (true/false)
+    required: false
+    default: "false"
+  baseline_ref:
+    description: Git ref to read the baseline file from instead of the workspace file
+    required: false
+    default: ""
+  fail_on_scope:
+    description: Apply fail_on to new findings only (new) or all findings (all); default new
+    required: false
+    default: ""
+  re_triage:
+    description: Re-run AI triage even when a baseline already remembers verdicts (true/false)
+    required: false
+    default: "false"
   path:
     description: Repository path to scan
     required: false
