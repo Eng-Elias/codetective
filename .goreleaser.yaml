@@ -29,16 +29,25 @@ checksum:
   name_template: "checksums.txt"
 
 # SBOMs for every archive — SPDX + CycloneDX, generated with syft.
-# One document type per entry (goreleaser limitation).
+# One document type per entry (goreleaser limitation: >1 document is
+# only allowed with artifacts: any). `documents` entries are OUTPUT PATH
+# templates, not format names — syft's default args hardcode the
+# spdx-json encoder, so the cyclonedx entry needs explicit args.
 sboms:
   - id: spdx
     artifacts: archive
     documents:
-      - spdx-json
+      - "{{ .ArtifactName }}.spdx.json"
   - id: cyclonedx
     artifacts: archive
+    args:
+      - "$artifact"
+      - "--output"
+      - "cyclonedx-json=$document"
+      - "--enrich"
+      - "all"
     documents:
-      - cyclonedx-json
+      - "{{ .ArtifactName }}.cyclonedx.json"
 
 # Keyless cosign signatures (Fulcio/Rekor via GitHub OIDC — needs
 # id-token: write in the release workflow and cosign on PATH).
