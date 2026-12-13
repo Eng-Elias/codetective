@@ -17,7 +17,9 @@ archives:
   - formats: [tar.gz]
     # bundle the ruleset — binary looks for ./rules next to itself
     files:
+      # rules/**/* misses direct children — VERSION sits at rules/ root
       - rules/**/*
+      - rules/VERSION
       - README.md
       - LICENSE
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
