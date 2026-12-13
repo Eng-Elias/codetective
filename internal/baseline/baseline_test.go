@@ -126,6 +126,63 @@ func TestFingerprintDriftOnRename(t *testing.T) {
 	}
 }
 
+func TestIgnoreLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+
+	// run 1: two findings persisted
+	run1 := []model.Finding{
+		finding("fpv1:aaa", "a.go", 1, model.SeverityHigh),
+		finding("fpv1:bbb", "b.go", 2, model.SeverityLow),
+	}
+	s1 := FromFindings(run1, "sha1", &Store{Findings: []Entry{}})
+	if err := Save(path, s1); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	// '@codetective ignore fpv1:aaa' upserts the marker
+	if err := Ignore(path, "fpv1:aaa", "sha2"); err != nil {
+		t.Fatalf("Ignore: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if ig := IgnoredFPs(loaded); len(ig) != 1 || !ig["fpv1:aaa"] {
+		t.Fatalf("IgnoredFPs = %v", ig)
+	}
+
+	// run 2: scanner still reports both; WithoutIgnored hides aaa
+	current := []model.Finding{
+		finding("fpv1:aaa", "a.go", 1, model.SeverityHigh),
+		finding("fpv1:bbb", "b.go", 2, model.SeverityLow),
+	}
+	filtered := WithoutIgnored(current, loaded)
+	if len(filtered) != 1 || filtered[0].Fingerprint != "fpv1:bbb" {
+		t.Fatalf("WithoutIgnored = %+v", filtered)
+	}
+
+	// ignored entries must not count as "fixed" — suppressed ≠ resolved
+	d := loaded.Compare(filtered)
+	for _, e := range d.Fixed {
+		if e.Fingerprint == "fpv1:aaa" {
+			t.Fatal("ignored finding reported as fixed")
+		}
+	}
+
+	// run 2 baseline save keeps the marker even though aaa was filtered
+	s2 := FromFindings(filtered, "sha2", loaded)
+	found := false
+	for _, e := range s2.Findings {
+		if e.Fingerprint == "fpv1:aaa" && e.Ignored {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("ignore marker not carried into next baseline")
+	}
+}
+
 func TestLoadMissingAndCorrupt(t *testing.T) {
 	dir := t.TempDir()
 	s, err := Load(filepath.Join(dir, "nope.json"))

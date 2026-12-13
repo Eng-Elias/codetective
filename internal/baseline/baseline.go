@@ -33,7 +33,7 @@ type Entry struct {
 	// Verdict is the remembered triage decision. Restored onto findings
 	// the current run did not re-triage, so a dropped finding stays
 	// dropped across runs.
-	Verdict   *model.Verdict `json:"verdict,omitempty"`
+	Verdict *model.Verdict `json:"verdict,omitempty"`
 	// Ignored marks entries created by '@codetective ignore <fp>' —
 	// matching findings are filtered out of every run until removed.
 	Ignored   bool   `json:"ignored,omitempty"`
@@ -229,6 +229,11 @@ func (s *Store) Compare(findings []model.Finding) *Delta {
 		}
 	}
 	for _, e := range s.Findings {
+		// Ignored entries are suppressed, not resolved — they must not
+		// surface as "fixed" every run.
+		if e.Ignored {
+			continue
+		}
 		if !seen[e.Fingerprint] {
 			d.Fixed = append(d.Fixed, e)
 		}

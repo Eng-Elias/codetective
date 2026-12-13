@@ -78,6 +78,72 @@ func TestCommandIgnoreBaseline(t *testing.T) {
 	}
 }
 
+func TestCommandIgnoreAuthorAssociation(t *testing.T) {
+	writeEvent := func(t *testing.T, assoc string) string {
+		t.Helper()
+		payload := map[string]any{
+			"comment":    map[string]any{"body": "@codetective ignore fpv1:0123456789abcdef", "author_association": assoc},
+			"issue":      map[string]any{"number": 9},
+			"repository": map[string]any{"full_name": "o/r"},
+		}
+		if assoc == "" {
+			delete(payload["comment"].(map[string]any), "author_association")
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "event.json")
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	for _, tc := range []struct {
+		name       string
+		assoc      string
+		anyAuthor  bool
+		wantDenied bool
+	}{
+		{"owner allowed", "OWNER", false, false},
+		{"member allowed", "MEMBER", false, false},
+		{"collaborator allowed", "COLLABORATOR", false, false},
+		{"none denied", "NONE", false, true},
+		{"first-time denied", "FIRST_TIME_CONTRIBUTOR", false, true},
+		{"missing assoc denied", "", false, true},
+		{"allow-any-author bypasses", "NONE", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			baselinePath := filepath.Join(dir, "baseline.json")
+			res := executeCommand(t, commandOpts{
+				eventFile: writeEvent(t, tc.assoc),
+				baseline:  baselinePath,
+				sha:       "abc123",
+				dryRun:    true,
+				anyAuthor: tc.anyAuthor,
+			})
+			_, statErr := os.Stat(baselinePath)
+			if tc.wantDenied {
+				if !strings.Contains(res.Reply, "requires write access") {
+					t.Fatalf("expected permission denial, got: %s", res.Reply)
+				}
+				if statErr == nil {
+					t.Fatal("denied ignore must not write the baseline")
+				}
+			} else {
+				if !strings.Contains(res.Reply, "ignored") {
+					t.Fatalf("expected ignore confirmation, got: %s", res.Reply)
+				}
+				if statErr != nil {
+					t.Fatalf("baseline not written: %v", statErr)
+				}
+			}
+		})
+	}
+}
+
 func TestCommandIgnoreNoBaseline(t *testing.T) {
 	t.Setenv("CODETECTIVE_BASELINE", "")
 	res := executeCommand(t, commandOpts{
