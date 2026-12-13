@@ -51,6 +51,9 @@ jobs:
         with:
           distribution: goreleaser
           version: v2.20.3
-          args: release --clean
+          # Prerelease tags (vX.Y.Z-beta.N etc.) skip the docker pipeline —
+          # otherwise :latest and the moving vX.Y/vX tags would point at a
+          # pre-release image. Binaries/archives/SBOM/signatures still ship.
+          args: release --clean ${{ contains(github.ref_name, '-') && '--skip=docker' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
