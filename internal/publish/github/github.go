@@ -2,63 +2,51 @@ package github
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	gogithub "github.com/google/go-github/v93/github"
+
+	"github.com/Eng-Elias/codetective/internal/publish"
 )
 
-const Sentinel = "<!-- codetective-report -->"
-const MaxCommentBytes = 60 * 1024
+// Type aliases keep the historical github.* API stable while the shared
+// definitions live in internal/publish for every provider.
+type (
+	Target        = publish.Target
+	Options       = publish.Options
+	Result        = publish.Result
+	BodyMeta      = publish.BodyMeta
+	StatusOptions = publish.StatusOptions
+)
 
-type Target struct {
-	Owner     string
-	Repo      string
-	PR        int
-	Token     string
-	CommitSHA string
-	Ref       string
+// PermissionError is kept for source compatibility; it is the shared
+// publish.PermissionError.
+type PermissionError = publish.PermissionError
+
+// Sentinel is the sticky-comment marker (shared definition).
+const Sentinel = publish.Sentinel
+
+// MaxCommentBytes is the sticky-comment size budget (shared definition).
+const MaxCommentBytes = publish.MaxCommentBytes
+
+// BuildBody is the shared body builder (see publish.BuildBody).
+func BuildBody(markdown string, meta BodyMeta) string {
+	body, _ := publish.BuildBody(markdown, meta, MaxCommentBytes)
+	return body
 }
 
-type Options struct {
-	Target     Target
-	Mode       string
-	DryRun     bool
-	Version    string
-	ScanID     string
-	APIBaseURL string
+// TruncateCommentBody is the shared truncation helper.
+func TruncateCommentBody(body string, maxBytes int) string {
+	return publish.TruncateCommentBody(body, maxBytes)
 }
-
-type Result struct {
-	Action    string
-	CommentID int64
-	URL       string
-	Body      string
-	DryRun    bool
-}
-
-type PermissionError struct {
-	Err error
-}
-
-func (e *PermissionError) Error() string { return e.Err.Error() }
-func (e *PermissionError) Unwrap() error { return e.Err }
 
 func PublishComment(ctx context.Context, markdown string, opts Options) (Result, error) {
-	mode := opts.Mode
-	if mode == "" {
-		mode = "update"
-	}
-	switch mode {
-	case "create", "update", "replace":
-	default:
-		return Result{}, fmt.Errorf("comment mode %q invalid — use create|update|replace", mode)
+	mode, err := publish.ValidateCommentMode(opts.Mode)
+	if err != nil {
+		return Result{}, err
 	}
 	if !opts.DryRun {
 		if err := validateTarget(opts.Target); err != nil {
@@ -68,14 +56,14 @@ func PublishComment(ctx context.Context, markdown string, opts Options) (Result,
 
 	scanID := opts.ScanID
 	if scanID == "" {
-		scanID = newScanID()
+		scanID = publish.NewScanID()
 	}
-	body := BuildBody(markdown, BodyMeta{
+	body, _ := publish.BuildBody(markdown, BodyMeta{
 		Version:   firstNonEmpty(opts.Version, "dev"),
 		ScanID:    scanID,
 		CommitSHA: firstNonEmpty(opts.Target.CommitSHA, "unknown"),
-	})
-	result := Result{Body: body, DryRun: opts.DryRun}
+	}, MaxCommentBytes)
+	result := Result{Body: body, DryRun: opts.DryRun, ScanID: scanID}
 	if opts.DryRun {
 		result.Action = "dry-run"
 		return result, nil
@@ -204,80 +192,11 @@ func classifyAPIError(err error) error {
 	var apiErr *gogithub.ErrorResponse
 	if errors.As(err, &apiErr) && apiErr.Response != nil && apiErr.Response.StatusCode == http.StatusForbidden &&
 		strings.Contains(strings.ToLower(apiErr.Message), "not accessible") {
-		return &PermissionError{Err: err}
+		return &publish.PermissionError{Provider: "github", Err: err}
 	}
 	return err
 }
 
-type BodyMeta struct {
-	Version   string
-	ScanID    string
-	CommitSHA string
-}
-
-func BuildBody(markdown string, meta BodyMeta) string {
-	version := firstNonEmpty(meta.Version, "dev")
-	scanID := meta.ScanID
-	if scanID == "" {
-		scanID = newScanID()
-	}
-	commit := firstNonEmpty(meta.CommitSHA, "unknown")
-	body := Sentinel + "\n" + strings.TrimRight(markdown, "\n") +
-		fmt.Sprintf("\n\n---\n<sub>codetective %s · scan `%s` · commit `%s`</sub>\n", version, scanID, commit)
-	return TruncateCommentBody(body, MaxCommentBytes)
-}
-
-func TruncateCommentBody(body string, maxBytes int) string {
-	if maxBytes <= 0 || len(body) <= maxBytes {
-		return body
-	}
-	note := "\n\n> ⚠️ **Report truncated** — full output exceeded GitHub's PR-comment size budget. Run `codetective scan` locally or inspect CI logs for the complete report.\n"
-	if maxBytes <= len(note)+1 {
-		return truncateUTF8(body, maxBytes)
-	}
-
-	firstDetails := strings.Index(body, "<details")
-	if firstDetails < 0 {
-		return truncateUTF8(body, maxBytes-len(note)) + note
-	}
-
-	head := body[:firstDetails]
-	rest := body[firstDetails:]
-	wrapperOpen := "\n\n<details>\n<summary><b>Report details (truncated)</b></summary>\n\n"
-	wrapperClose := "\n\n…\n\n</details>\n"
-	available := maxBytes - len(head) - len(wrapperOpen) - len(wrapperClose) - len(note)
-	if available < 512 {
-		return truncateUTF8(body, maxBytes-len(note)) + note
-	}
-	return head + wrapperOpen + truncateUTF8(rest, available) + wrapperClose + note
-}
-
-func truncateUTF8(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	if maxBytes < 0 {
-		maxBytes = 0
-	}
-	for maxBytes > 0 && !utf8.ValidString(s[:maxBytes]) {
-		maxBytes--
-	}
-	return s[:maxBytes]
-}
-
-func newScanID() string {
-	var b [6]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%x", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(b[:])
-}
-
 func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
+	return publish.FirstNonEmpty(values...)
 }

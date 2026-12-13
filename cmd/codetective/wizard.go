@@ -135,6 +135,9 @@ func renderConfig(a wizardAnswers) string {
 	}
 	b.WriteString("  timeout_sec: 600\n\n")
 	fmt.Fprintf(&b, "thresholds:\n  fail_on: %s\n\n", a.failOn)
+	b.WriteString("# profile: balanced        # chill|balanced|strict review preset\n")
+	b.WriteString("# path_instructions:       # per-glob skip/instruction directives\n")
+	b.WriteString("#   - path: \"docs/**\"\n#     skip: true\n")
 	b.WriteString("paths:\n  include: []\n  exclude: []\n\n")
 	b.WriteString("report:\n  format: markdown\n  output: \"\"\n\n")
 	b.WriteString("diff:\n  context_lines: 0\n")

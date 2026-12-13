@@ -118,3 +118,33 @@ func TestTaskPrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchAnyAndNotesFor(t *testing.T) {
+	if !matchAny([]string{"docs/**"}, "docs/guide.md") {
+		t.Error("docs/** should match docs/guide.md")
+	}
+	if matchAny([]string{"docs/**"}, "src/docs/x.go") {
+		t.Error("docs/** should not match src/docs/x.go")
+	}
+	if matchAny(nil, "anything.go") {
+		t.Error("nil patterns match nothing")
+	}
+
+	notes := []PathNote{
+		{Glob: "src/auth/**", Text: "focus on auth bypass"},
+		{Glob: "src/**", Text: "general src guidance"},
+		{Glob: "docs/**", Text: "never matches"},
+	}
+	got := notesFor(notes, "src/auth/session.go")
+	for _, want := range []string{"focus on auth bypass", "general src guidance"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("notesFor missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "never matches") {
+		t.Error("non-matching glob leaked into notes")
+	}
+	if notesFor(notes, "README.md") != "" {
+		t.Error("no-match path should yield empty notes")
+	}
+}

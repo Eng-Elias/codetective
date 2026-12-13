@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Eng-Elias/codetective/internal/baseline"
 	"github.com/Eng-Elias/codetective/internal/model"
 )
 
@@ -18,6 +19,12 @@ type Meta struct {
 	// ShowDropped appends the triage-dropped findings section (the
 	// --show-dropped audit view). Dropped findings are always in JSON.
 	ShowDropped bool
+	// RulesetVersion pins the bundled ruleset (rules/VERSION) for
+	// reproducibility and support debugging; "" = unknown/unversioned.
+	RulesetVersion string
+	// Baseline, when non-nil, renders new/existing/fixed delta counts,
+	// marks new findings, and lists resolved entries.
+	Baseline *baseline.Delta
 }
 
 // category display order + labels, mirroring the research report style.
@@ -72,8 +79,23 @@ func Markdown(findings []model.Finding, meta Meta) string {
 	}
 	findingCount := len(visible) + len(unsure)
 	header := fmt.Sprintf("**Target:** `%s` · **Scope:** %s · **Findings:** %d", target, scope, findingCount)
+	if meta.RulesetVersion != "" && meta.RulesetVersion != "unknown" {
+		header += fmt.Sprintf(" · ruleset `%s`", meta.RulesetVersion)
+	}
 	if len(dropped) > 0 {
 		header += fmt.Sprintf(" · %d set aside by AI review", len(dropped))
+	}
+	// baseline delta over the rendered set: 🆕 new-to-baseline,
+	// existing = seen before, fixed = resolved since last run
+	if meta.Baseline != nil {
+		newCount := 0
+		for _, f := range append(append([]model.Finding{}, visible...), unsure...) {
+			if meta.Baseline.IsNew(f.Fingerprint) {
+				newCount++
+			}
+		}
+		header += fmt.Sprintf(" · 🆕 %d new · %d existing · ✅ %d fixed",
+			newCount, findingCount-newCount, len(meta.Baseline.Fixed))
 	}
 	b.WriteString(header + "\n\n")
 
@@ -126,7 +148,7 @@ func Markdown(findings []model.Finding, meta Meta) string {
 			}
 			fmt.Fprintf(&b, "<details open>\n<summary><b>%s %s (%d)</b></summary>\n\n", c.icon, c.label, len(fs))
 			for _, f := range fs {
-				writeFinding(&b, f)
+				writeFinding(&b, f, meta.Baseline != nil && meta.Baseline.IsNew(f.Fingerprint))
 			}
 			b.WriteString("</details>\n\n")
 		}
@@ -135,7 +157,7 @@ func Markdown(findings []model.Finding, meta Meta) string {
 		if len(unsure) > 0 {
 			fmt.Fprintf(&b, "<details>\n<summary><b>🤔 Possibly relevant (%d)</b> — low-confidence, verify before acting</summary>\n\n", len(unsure))
 			for _, f := range unsure {
-				writeFinding(&b, f)
+				writeFinding(&b, f, meta.Baseline != nil && meta.Baseline.IsNew(f.Fingerprint))
 				if f.Verdict != nil && f.Verdict.Rationale != "" {
 					fmt.Fprintf(&b, "  <sub>triage: %s</sub>\n", f.Verdict.Rationale)
 				}
@@ -148,7 +170,7 @@ func Markdown(findings []model.Finding, meta Meta) string {
 	if meta.ShowDropped && len(dropped) > 0 {
 		fmt.Fprintf(&b, "<details>\n<summary><b>🚫 Set aside by AI review (%d)</b></summary>\n\n", len(dropped))
 		for _, f := range dropped {
-			writeFinding(&b, f)
+			writeFinding(&b, f, false)
 			if f.Verdict != nil {
 				var meta []string
 				if f.Verdict.Rationale != "" {
@@ -163,10 +185,27 @@ func Markdown(findings []model.Finding, meta Meta) string {
 		}
 		b.WriteString("</details>\n")
 	}
+
+	// resolved findings — present in baseline, absent from this run
+	if meta.Baseline != nil && len(meta.Baseline.Fixed) > 0 {
+		fmt.Fprintf(&b, "<details>\n<summary><b>✅ Resolved since baseline (%d)</b></summary>\n\n", len(meta.Baseline.Fixed))
+		for _, e := range meta.Baseline.Fixed {
+			loc := e.Path
+			if e.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", e.Path, e.Line)
+			}
+			msg := strings.TrimSpace(e.Message)
+			if i := strings.IndexByte(msg, '\n'); i >= 0 {
+				msg = msg[:i]
+			}
+			fmt.Fprintf(&b, "- ~~**%s** `%s` — %s~~\n", strings.ToUpper(string(e.Severity)), loc, msg)
+		}
+		b.WriteString("</details>\n")
+	}
 	return strings.TrimRight(b.String(), "\n") + "\n"
 }
 
-func writeFinding(b *strings.Builder, f model.Finding) {
+func writeFinding(b *strings.Builder, f model.Finding, isNew bool) {
 	loc := f.Path
 	if f.Line > 0 {
 		loc = fmt.Sprintf("%s:%d", f.Path, f.Line)
@@ -181,7 +220,11 @@ func writeFinding(b *strings.Builder, f model.Finding) {
 	if i := strings.IndexByte(msg, '\n'); i >= 0 {
 		firstLine = msg[:i]
 	}
-	fmt.Fprintf(b, "- **%s** `%s` — %s\n", strings.ToUpper(string(f.Severity)), loc, firstLine)
+	if isNew {
+		fmt.Fprintf(b, "- 🆕 **%s** `%s` — %s\n", strings.ToUpper(string(f.Severity)), loc, firstLine)
+	} else {
+		fmt.Fprintf(b, "- **%s** `%s` — %s\n", strings.ToUpper(string(f.Severity)), loc, firstLine)
+	}
 
 	// provenance line: rules, scanners, snippet
 	var meta []string

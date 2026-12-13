@@ -12,6 +12,11 @@ PUBLISH="${INPUT_PUBLISH:-true}"
 ANNOTATIONS="${INPUT_ANNOTATIONS:-}"
 SARIF_UPLOAD="${INPUT_SARIF_UPLOAD:-}"
 CHECK_NAME="${INPUT_CHECK_NAME:-}"
+BASELINE="${INPUT_BASELINE:-}"
+UPDATE_BASELINE="${INPUT_UPDATE_BASELINE:-false}"
+BASELINE_REF="${INPUT_BASELINE_REF:-}"
+FAIL_ON_SCOPE="${INPUT_FAIL_ON_SCOPE:-}"
+RE_TRIAGE="${INPUT_RE_TRIAGE:-false}"
 TEMP_DIR="${RUNNER_TEMP:-/tmp}"
 
 case "$FORMAT" in
@@ -59,6 +64,26 @@ case "$(printf '%s' "$FULL_SCAN" | tr '[:upper:]' '[:lower:]')" in
     ;;
 esac
 
+if [ -n "$BASELINE_REF" ]; then
+  ARGS+=(--baseline-ref "$BASELINE_REF")
+elif [ -n "$BASELINE" ]; then
+  ARGS+=(--baseline "$BASELINE")
+fi
+if [ -n "$BASELINE" ] || [ -n "$BASELINE_REF" ]; then
+  case "$(printf '%s' "$UPDATE_BASELINE" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes) ARGS+=(--update-baseline) ;;
+  esac
+  case "$(printf '%s' "$RE_TRIAGE" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes) ARGS+=(--re-triage) ;;
+  esac
+  if [ -n "$FAIL_ON_SCOPE" ]; then
+    case "$(printf '%s' "$FAIL_ON_SCOPE" | tr '[:upper:]' '[:lower:]')" in
+      new|all) ARGS+=(--fail-on-scope "$FAIL_ON_SCOPE") ;;
+      *) echo "codetective action: fail_on_scope must be new or all, got: $FAIL_ON_SCOPE" >&2; exit 2 ;;
+    esac
+  fi
+fi
+
 case "$(printf '%s' "$PUBLISH" | tr '[:upper:]' '[:lower:]')" in
   true|1|yes)
     case "${GITHUB_EVENT_NAME:-}" in
@@ -68,6 +93,8 @@ case "$(printf '%s' "$PUBLISH" | tr '[:upper:]' '[:lower:]')" in
     esac
     ;;
   false|0|no)
+    # Explicit off — --publish auto-detects in CI when the flag is absent.
+    ARGS+=(--publish none)
     ;;
   *)
     echo "codetective action: publish must be true or false, got: $PUBLISH" >&2

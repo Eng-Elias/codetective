@@ -10,16 +10,22 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/Eng-Elias/codetective/internal/baseline"
+	"github.com/Eng-Elias/codetective/internal/cienv"
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
+	"github.com/Eng-Elias/codetective/internal/publish"
 	"github.com/Eng-Elias/codetective/internal/publish/annotations"
 	ghpublish "github.com/Eng-Elias/codetective/internal/publish/github"
+	"github.com/Eng-Elias/codetective/internal/publish/gitlab"
+	"github.com/Eng-Elias/codetective/internal/publish/registry"
 	"github.com/Eng-Elias/codetective/internal/report"
 	"github.com/Eng-Elias/codetective/internal/runners"
 )
@@ -59,13 +65,15 @@ func rootCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd(), llmCmd(), fixCmd())
+	root.AddCommand(scanCmd(), initCmd(), versionCmd(), scannersCmd(), installScannersCmd(), llmCmd(), fixCmd(), commandCmd())
 	return root
 }
 
 func scanCmd() *cobra.Command {
 	var base, head, format, scannerSel, failOn, sarifOutput, outputPath string
 	var publishProvider, token, repoSlug, commentMode, uploadSARIFMode, checkName string
+	var baselinePath, baselineRef, failOnScope string
+	var updateBaseline, reTriage bool
 	var apiKeyEnv string
 	var prNumber, maxLLMCalls, maxLLMTokens int
 	var fullScan, verbose, dryRun, annotationsEnabled, aiReview, showDropped bool
@@ -103,46 +111,139 @@ func scanCmd() *cobra.Command {
 			if err := cfg.ValidateFailOn(); err != nil {
 				return err
 			}
+			if err := cfg.ValidateProfileAndInstructions(); err != nil {
+				return err
+			}
 			if err := cfg.ValidatePublish(); err != nil {
 				return err
 			}
 			if _, err := validateAIFlags(cfg, aiReview, fullScan, base, triageMode); err != nil {
 				return err
 			}
-
-			if publishProvider != "" && publishProvider != "github" {
-				return fmt.Errorf("publish provider %q invalid — use github", publishProvider)
+			// CODETECTIVE_BASELINE env is the CI-friendly way to enable
+			// baseline tracking without repeating the flag.
+			if baselinePath == "" {
+				baselinePath = os.Getenv("CODETECTIVE_BASELINE")
 			}
+			if updateBaseline && baselinePath == "" {
+				return fmt.Errorf("--update-baseline requires --baseline <path> (or CODETECTIVE_BASELINE)")
+			}
+			if failOnScope != "" && failOnScope != "new" && failOnScope != "all" {
+				return fmt.Errorf("--fail-on-scope %q invalid — use new|all", failOnScope)
+			}
+
+			// --publish "" and "auto" auto-detect the provider from CI
+			// env; "none"/"off" disables the comment. Auto detection is
+			// lenient — an unresolved target degrades to a warning so
+			// plain `codetective scan` keeps working in CI. Explicit
+			// --publish <name> and --check-name stay strict.
+			//
+			// --check-name shares the resolved provider for a commit
+			// status; on its own it stays status-only like before.
+			autoMode := publishProvider == "" || publishProvider == "auto"
+			explicitProvider := !autoMode && publishProvider != "none" && publishProvider != "off"
+			// detectProvider resolves the publish backend: SCM-specific
+			// CI env first, then — on Jenkins/generic CI change-request
+			// builds — the SCM host from the git remote. The remote
+			// fallback is gated on change-request context so plain
+			// branch pipelines stay silent.
+			// remoteRepo is set when auto-detection identified the SCM
+			// from the git remote — only then may it feed --repo,
+			// so SCM-specific env (e.g. GHE GITHUB_REPOSITORY) always
+			// wins over the remote URL.
+			var remoteRepo string
+			detectProvider := func() string {
+				if name := registry.Auto(); name != "" {
+					return name
+				}
+				if cienv.Detect() == "" {
+					return ""
+				}
+				if _, ok := cienv.DetectChange(); !ok {
+					return ""
+				}
+				remote := cienv.RepoRemote(repoRoot)
+				name := registry.ProviderForRemote(remote)
+				if name != "" {
+					remoteRepo = remote
+				}
+				return name
+			}
+			providerName := publishProvider
+			switch {
+			case autoMode:
+				providerName = detectProvider()
+			case publishProvider == "none" || publishProvider == "off":
+				providerName = ""
+			}
+			// The comment follows --publish; --check-name alone keeps
+			// its historic status-only behavior, and --publish none
+			// never comments even when a status provider is detected.
+			commentWanted := providerName != "" &&
+				publishProvider != "none" && publishProvider != "off" &&
+				!(checkName != "" && publishProvider == "")
+			if checkName != "" && providerName == "" {
+				providerName = detectProvider()
+				if providerName == "" {
+					return fmt.Errorf("--check-name requires a publish provider: pass --publish auto|%s or run in a supported CI environment", registry.NamesList())
+				}
+			}
+			strict := explicitProvider || checkName != ""
 			switch commentMode {
 			case "create", "update", "replace":
 			default:
 				return fmt.Errorf("comment mode %q invalid — use create|update|replace", commentMode)
 			}
 
-			var githubTarget *ghpublish.Target
-			if publishProvider != "" || checkName != "" {
-				target, err := ghpublish.ResolveTarget(repoSlug, prNumber, token)
-				if err != nil && !dryRun {
+			var pubClient publish.ProviderClient
+			var publishOpts *publish.Options
+			if providerName != "" {
+				// Jenkins/generic CI has no slug env — when auto-detect
+				// resolved the SCM from the git remote, hand the remote
+				// URL to the provider, which reduces it to a slug or
+				// project path.
+				if repoSlug == "" {
+					repoSlug = remoteRepo
+				}
+				prov, err := registry.Lookup(providerName)
+				if err != nil {
 					return err
 				}
-				if target.CommitSHA == "" {
-					target.CommitSHA = resolveCommitSHA(repoRoot, head)
+				target, err := prov.ResolveTarget(repoSlug, prNumber, token)
+				switch {
+				case err == nil:
+				case dryRun:
+					// dry-run renders the body without API calls, so a
+					// partial target is fine (historic behavior).
+				default:
+					if strict {
+						return err
+					}
+					fmt.Fprintf(os.Stderr, "⚠ %s publish target unresolved: %v — publishing skipped\n", providerName, err)
+					providerName = ""
 				}
-				githubTarget = &target
-			}
-
-			var publishOpts *ghpublish.Options
-			if publishProvider != "" {
-				publishOpts = &ghpublish.Options{
-					Target:  *githubTarget,
-					Mode:    commentMode,
-					DryRun:  dryRun,
-					Version: version,
+				if providerName != "" {
+					if target.CommitSHA == "" {
+						target.CommitSHA = resolveCommitSHA(repoRoot, head)
+					}
+					pubClient, err = prov.NewClient(target, "", version)
+					if err != nil {
+						return err
+					}
+					if commentWanted {
+						publishOpts = &publish.Options{
+							Provider: providerName,
+							Target:   target,
+							Mode:     commentMode,
+							DryRun:   dryRun,
+							Version:  version,
+						}
+					}
 				}
 			}
 
 			publishCheck := func(findings []model.Finding) {
-				if checkName == "" || dryRun || githubTarget == nil {
+				if checkName == "" || dryRun || pubClient == nil {
 					return
 				}
 				state := "success"
@@ -151,15 +252,27 @@ func scanCmd() *cobra.Command {
 					state = "failure"
 					description = fmt.Sprintf("%d finding(s) at or above fail_on=%s", len(findings), cfg.Thresholds.FailOn)
 				}
-				if err := ghpublish.PublishStatus(cmd.Context(), ghpublish.StatusOptions{
-					Target:      *githubTarget,
+				if err := pubClient.Status(cmd.Context(), publish.StatusOptions{
 					Name:        checkName,
 					State:       state,
 					Description: description,
-					TargetURL:   actionsRunURL(),
+					TargetURL:   pubClient.RunURL(),
 					Version:     version,
 				}); err != nil {
 					fmt.Fprintf(os.Stderr, "⚠ commit status %q not published: %v\n", checkName, err)
+				}
+			}
+
+			// Jenkins/generic CI PR builds expose the target branch via
+			// CHANGE_TARGET — default --base to it so diff scoping works
+			// without flags. GitHub Actions and GitLab CI keep their
+			// explicit-flag behavior.
+			if base == "" {
+				switch cienv.Detect() {
+				case "jenkins", "generic":
+					if cr, ok := cienv.DetectChange(); ok && cr.Target != "" {
+						base = cr.Target
+					}
 				}
 			}
 
@@ -185,12 +298,90 @@ func scanCmd() *cobra.Command {
 			if res.DiffMap != nil {
 				scope = "added"
 			}
-			if err := writeOutputAndPublish(cmd.Context(), res.Merged, res.Visible, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput, Narrative: res.Narrative, ShowDropped: showDropped}, publishOpts, res.DiffMap); err != nil {
+
+			// Baseline: load remembered state, restore triage verdicts
+			// this run did not re-decide, and diff new/existing/fixed.
+			// Deltas classify over res.Merged (incl. dropped) so hidden
+			// findings never look "fixed".
+			var blStore *baseline.Store
+			var delta *baseline.Delta
+			if baselinePath != "" {
+				var err error
+				if baselineRef != "" {
+					blStore, err = baseline.LoadGit(repoRoot, baselineRef, baselinePath)
+				} else {
+					blStore, err = baseline.Load(baselinePath)
+				}
+				if err != nil {
+					return err
+				}
+				// '@codetective ignore <fp>' markers hide matching
+				// findings entirely — before verdicts and deltas.
+				if n := len(res.Merged) - len(baseline.WithoutIgnored(res.Merged, blStore)); n > 0 {
+					res.Merged = baseline.WithoutIgnored(res.Merged, blStore)
+					res.Visible = model.VisibleFindings(res.Merged)
+					if verbose {
+						fmt.Fprintf(os.Stderr, "▸ baseline: %d finding(s) ignored via baseline\n", n)
+					}
+				}
+				// drift check runs BEFORE verdict restore so only this
+				// run's fresh verdicts count as "current" provenance
+				if sm, sh, cm, ch := blStore.TriageDrift(res.Merged); sm != "" && cm != "" && (sm != cm || sh != ch) {
+					fmt.Fprintf(os.Stderr, "⚠ baseline triage drift: stored model=%s prompt=%s, current model=%s prompt=%s — remembered verdicts may be stale\n",
+						sm, shortHash(sh), cm, shortHash(ch))
+				}
+				if !reTriage {
+					if n := baseline.RestoreVerdicts(res.Merged, blStore); n > 0 {
+						if verbose {
+							fmt.Fprintf(os.Stderr, "▸ baseline: restored %d triage verdict(s)\n", n)
+						}
+						res.Visible = model.VisibleFindings(res.Merged)
+					}
+				} else if verbose {
+					fmt.Fprintln(os.Stderr, "▸ baseline: --re-triage set — remembered verdicts ignored")
+				}
+				delta = blStore.Compare(res.Merged)
+				if verbose {
+					fmt.Fprintf(os.Stderr, "▸ baseline: %d new, %d existing, %d fixed\n",
+						len(delta.New), len(delta.Existing), len(delta.Fixed))
+				}
+			}
+
+			// fail_on scope: with a baseline, gate on NEW findings by
+			// default so pre-existing debt doesn't fail every run;
+			// --fail-on-scope all restores the old behavior.
+			gateFindings := res.Visible
+			if delta != nil {
+				switch failOnScope {
+				case "", "new":
+					gateFindings = nil
+					for _, f := range res.Visible {
+						if delta.IsNew(f.Fingerprint) {
+							gateFindings = append(gateFindings, f)
+						}
+					}
+				}
+			}
+
+			if err := writeOutputAndPublish(cmd.Context(), res.Merged, res.Visible, cfg, outputMeta{Scope: scope, Base: base, Head: head, RepoRoot: repoRoot, SARIFOutput: sarifOutput, Narrative: res.Narrative, ShowDropped: showDropped, Baseline: delta}, publishOpts, res.DiffMap); err != nil {
 				return err
 			}
 
-			shouldFail := cfg.ShouldFail(res.Visible)
-			publishCheck(res.Visible)
+			if updateBaseline {
+				writePath := baselinePath
+				if baselineRef != "" {
+					writePath = filepath.Join(repoRoot, filepath.FromSlash(baselinePath))
+				}
+				commitSHA := resolveCommitSHA(repoRoot, head)
+				ns := baseline.FromFindings(res.Merged, commitSHA, blStore)
+				if err := baseline.Save(writePath, ns); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "▸ baseline updated: %s (%d findings)\n", writePath, len(ns.Findings))
+			}
+
+			shouldFail := cfg.ShouldFail(gateFindings)
+			publishCheck(gateFindings)
 
 			// exit codes: 0 clean/below threshold, 1 findings >= fail_on
 			if shouldFail {
@@ -211,15 +402,15 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&failOn, "fail-on", "", "severity threshold for exit 1 (default: config or high)")
 	cmd.Flags().StringVar(&scannerSel, "scanners", "", "comma-separated scanner selection (default: all enabled)")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "show scanner details (stderr, per-runner timing)")
-	cmd.Flags().StringVar(&publishProvider, "publish", "", "publish report to a git provider: github")
-	cmd.Flags().StringVar(&token, "token", "", "GitHub token (default: GITHUB_TOKEN env)")
-	cmd.Flags().StringVar(&repoSlug, "repo", "", "GitHub repository owner/name (default: CI environment)")
-	cmd.Flags().IntVar(&prNumber, "pr", 0, "pull request number (default: CI environment)")
+	cmd.Flags().StringVar(&publishProvider, "publish", "", "publish report to a git provider: auto|github|gitlab|none (default: auto-detect in CI)")
+	cmd.Flags().StringVar(&token, "token", "", "provider token (default: GITHUB_TOKEN/GITLAB_TOKEN env)")
+	cmd.Flags().StringVar(&repoSlug, "repo", "", "repository slug — GitHub owner/name or GitLab namespace/project (default: CI environment)")
+	cmd.Flags().IntVar(&prNumber, "pr", 0, "pull/merge request number (default: CI environment)")
 	cmd.Flags().StringVar(&commentMode, "comment-mode", "update", "sticky comment mode: create (if missing)|update|replace")
-	cmd.Flags().StringVar(&uploadSARIFMode, "upload-sarif", "", "upload normalized SARIF to GitHub code scanning: auto|never|always (default: config or auto)")
-	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines")
-	cmd.Flags().StringVar(&checkName, "check-name", "", "publish a GitHub commit status with this context/name")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the GitHub comment body instead of posting it")
+	cmd.Flags().StringVar(&uploadSARIFMode, "upload-sarif", "", "upload normalized SARIF to GitHub code scanning: auto|never|always (default: config or auto; GitHub only)")
+	cmd.Flags().BoolVar(&annotationsEnabled, "annotations", true, "post batched inline review comments for findings on diff lines (GitHub only)")
+	cmd.Flags().StringVar(&checkName, "check-name", "", "publish a commit status with this context/name")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the comment body instead of posting it")
 	cmd.Flags().StringVar(&apiKeyEnv, "api-key-env", "", "env var holding the LLM API key (AI layer; overrides llm.api_key_env)")
 	cmd.Flags().IntVar(&maxLLMCalls, "max-llm-calls", 0, "cap total LLM calls this scan (AI layer; overrides llm.max_calls)")
 	cmd.Flags().IntVar(&maxLLMTokens, "max-llm-tokens", 0, "cap total LLM tokens this scan (AI layer; overrides llm.max_total_tokens)")
@@ -227,6 +418,11 @@ func scanCmd() *cobra.Command {
 	cmd.Flags().StringVar(&skillsSel, "skills", "", "AI review personas, comma-separated (default: all — security,performance,correctness,style)")
 	cmd.Flags().StringVar(&triageMode, "triage", "auto", "AI report reviewer: auto (on when llm: configured)|on|off")
 	cmd.Flags().BoolVar(&showDropped, "show-dropped", false, "include AI-triaged (dropped) findings in the report audit view")
+	cmd.Flags().StringVar(&baselinePath, "baseline", "", "baseline file for new/existing/fixed deltas (env: CODETECTIVE_BASELINE)")
+	cmd.Flags().StringVar(&baselineRef, "baseline-ref", "", "read baseline from a git ref instead of the working tree (e.g. origin/main)")
+	cmd.Flags().BoolVar(&updateBaseline, "update-baseline", false, "write the updated baseline after scanning (requires --baseline)")
+	cmd.Flags().BoolVar(&reTriage, "re-triage", false, "ignore triage verdicts remembered in the baseline")
+	cmd.Flags().StringVar(&failOnScope, "fail-on-scope", "", "fail_on applies to new findings only (new) or all (all); default: new with --baseline, all without")
 	return cmd
 }
 
@@ -238,7 +434,12 @@ type outputMeta struct {
 	SARIFOutput string
 	Narrative   string // AI triage "what matters" (empty when off)
 	ShowDropped bool   // --show-dropped audit view
+	Baseline    *baseline.Delta
 }
+
+// rulesetV is resolved once per process — rules/VERSION next to the
+// packaged ruleset (or the repo's rules/ in dev).
+var rulesetV = sync.OnceValue(rulesetVersion)
 
 func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) error {
 	format := cfg.Report.Format
@@ -261,7 +462,7 @@ func writeOutput(merged []model.Finding, cfg *config.Config, meta outputMeta) er
 	case "sarif":
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		writeErr = enc.Encode(report.SARIFDocument(model.VisibleFindings(merged), version))
+		writeErr = enc.Encode(report.SARIFDocument(model.VisibleFindings(merged), version, rulesetVersion()))
 	default:
 		fmt.Fprint(out, renderMarkdown(merged, meta))
 	}
@@ -284,7 +485,7 @@ func writeSARIFFile(path string, findings []model.Finding) error {
 	defer f.Close()
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(report.SARIFDocument(findings, version)); err != nil {
+	if err := enc.Encode(report.SARIFDocument(findings, version, rulesetVersion())); err != nil {
 		return fmt.Errorf("sarif output: %w", err)
 	}
 	return nil
@@ -295,41 +496,64 @@ func renderMarkdown(merged []model.Finding, meta outputMeta) string {
 	if meta.Scope == "added" && meta.Base != "" {
 		target = meta.Base + "…" + meta.Head
 	}
-	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope, Narrative: meta.Narrative, ShowDropped: meta.ShowDropped})
+	return report.Markdown(merged, report.Meta{Target: target, Scope: meta.Scope, Narrative: meta.Narrative, ShowDropped: meta.ShowDropped, Baseline: meta.Baseline, RulesetVersion: rulesetV()})
 }
 
 // writeOutputAndPublish renders the primary output (all findings —
 // markdown partitions verdicts, JSON keeps verdict fields) and publishes
 // using only the visible set for comment/SARIF/annotations.
-func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *ghpublish.Options, diffMap diff.Map) error {
+func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding, cfg *config.Config, meta outputMeta, publishOpts *publish.Options, diffMap diff.Map) error {
 	if err := writeOutput(merged, cfg, meta); err != nil {
 		return err
 	}
 	if publishOpts == nil {
 		return nil
 	}
-	result, err := ghpublish.PublishComment(ctx, renderMarkdown(merged, meta), *publishOpts)
+	providerName := publish.FirstNonEmpty(publishOpts.Provider, "github")
+	prov, err := registry.Lookup(providerName)
 	if err != nil {
-		var permErr *ghpublish.PermissionError
+		return err
+	}
+	client, err := prov.NewClient(publishOpts.Target, publishOpts.APIBaseURL, publishOpts.Version)
+	if err != nil {
+		return err
+	}
+
+	// GitLab's code-quality widget consumes a JSON artifact, not an API
+	// upload. Write it before the comment call so a permission failure
+	// can't skip it; CI picks it up via artifacts:reports:codequality.
+	if providerName == "gitlab" && !publishOpts.DryRun {
+		reportPath := filepath.Join(meta.RepoRoot, gitlab.CodeQualityFileName)
+		if err := gitlab.WriteCodeQualityReport(visible, reportPath, version); err != nil {
+			fmt.Fprintf(os.Stderr, "⚠ gitlab code quality report not written: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "▸ gitlab code quality report: %s\n", reportPath)
+		}
+	}
+
+	result, err := client.StickyComment(ctx, renderMarkdown(merged, meta), *publishOpts)
+	if err != nil {
+		var permErr *publish.PermissionError
 		if errors.As(err, &permErr) {
-			fmt.Fprintf(os.Stderr, "⚠ github publish skipped: insufficient token permissions (common for forked PRs): %v\n", permErr.Err)
+			fmt.Fprintf(os.Stderr, "⚠ %s publish skipped: insufficient token permissions (common for forked PRs): %v\n", providerName, permErr.Err)
 			return nil
 		}
-		return fmt.Errorf("publish github: %w", err)
+		return fmt.Errorf("publish %s: %w", providerName, err)
 	}
 	if result.DryRun {
-		fmt.Fprintf(os.Stdout, "\n--- github comment dry run ---\n%s--- end github comment ---\n", result.Body)
+		fmt.Fprintf(os.Stdout, "\n--- %s comment dry run ---\n%s--- end %s comment ---\n", providerName, result.Body, providerName)
 		return nil
 	}
 	where := result.URL
 	if where == "" {
 		where = fmt.Sprintf("comment %d", result.CommentID)
 	}
-	fmt.Fprintf(os.Stderr, "▸ github comment %s: %s\n", result.Action, where)
+	fmt.Fprintf(os.Stderr, "▸ %s comment %s: %s\n", providerName, result.Action, where)
 
+	caps := client.Capabilities()
 	sarifUploaded := false
-	if cfg.Publish.SARIFUpload != "never" {
-		sarifJSON, err := json.Marshal(report.SARIFDocument(visible, version))
+	if caps.SARIFUpload && cfg.Publish.SARIFUpload != "never" {
+		sarifJSON, err := json.Marshal(report.SARIFDocument(visible, version, rulesetVersion()))
 		if err != nil {
 			return fmt.Errorf("sarif upload render: %w", err)
 		}
@@ -354,36 +578,31 @@ func writeOutputAndPublish(ctx context.Context, merged, visible []model.Finding,
 	// Code scanning already renders uploaded SARIF inline. Batch review
 	// comments are the fallback path for repos/modes without a successful
 	// upload; otherwise every finding would be duplicated on public repos.
-	if cfg.Publish.Annotations && !sarifUploaded {
-		review, err := annotations.PublishReview(ctx, visible, diffMap, annotations.Options{
-			Target:     publishOpts.Target,
-			Version:    version,
-			APIBaseURL: publishOpts.APIBaseURL,
-		})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "⚠ inline annotations skipped: %v\n", err)
-		} else if review.Posted > 0 {
-			fmt.Fprintf(os.Stderr, "▸ inline annotations: %d posted, %d remained in summary\n", review.Posted, review.Skipped)
+	if cfg.Publish.Annotations && caps.Annotations && !sarifUploaded {
+		switch providerName {
+		case "github":
+			review, err := annotations.PublishReview(ctx, visible, diffMap, annotations.Options{
+				Target:     publishOpts.Target,
+				Version:    version,
+				APIBaseURL: publishOpts.APIBaseURL,
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "⚠ inline annotations skipped: %v\n", err)
+			} else if review.Posted > 0 {
+				fmt.Fprintf(os.Stderr, "▸ inline annotations: %d posted, %d remained in summary\n", review.Posted, review.Skipped)
+			}
+		case "gitlab":
+			if dp, ok := client.(gitlab.DiscussionPublisher); ok {
+				res, err := dp.PublishDiscussions(ctx, visible, diffMap, version)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "⚠ gitlab diff notes skipped: %v\n", err)
+				} else if res.Posted > 0 {
+					fmt.Fprintf(os.Stderr, "▸ gitlab diff notes: %d posted, %d remained in summary\n", res.Posted, res.Skipped)
+				}
+			}
 		}
 	}
 	return nil
-}
-
-func actionsRunURL() string {
-	server := firstNonEmptyEnv("GITHUB_SERVER_URL", "https://github.com")
-	repo := os.Getenv("GITHUB_REPOSITORY")
-	runID := os.Getenv("GITHUB_RUN_ID")
-	if repo == "" || runID == "" {
-		return ""
-	}
-	return strings.TrimRight(server, "/") + "/" + repo + "/actions/runs/" + runID
-}
-
-func firstNonEmptyEnv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
 
 func resolveCommitSHA(repoRoot, head string) string {
@@ -395,6 +614,14 @@ func resolveCommitSHA(repoRoot, head string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// shortHash truncates a prompt/content hash for warning display.
+func shortHash(s string) string {
+	if len(s) > 12 {
+		return s[:12] + "…"
+	}
+	return s
 }
 
 func installScannersCmd() *cobra.Command {
@@ -529,6 +756,25 @@ func findRulesDirs(repoRoot string) ([]string, error) {
 		return nil, fmt.Errorf("ruleset dir not found (looked in: %v)", candidates)
 	}
 	return found, nil
+}
+
+// rulesetVersion reads rules/VERSION from the same candidate locations
+// as findRulesDirs (exe-adjacent first — the packaged ruleset is the one
+// we version; repo-local rules are user additions). "" → "unknown".
+func rulesetVersion() string {
+	candidates := []string{}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "rules", "VERSION"))
+	}
+	candidates = append(candidates, "rules/VERSION")
+	for _, c := range candidates {
+		if raw, err := os.ReadFile(c); err == nil {
+			if v := strings.TrimSpace(string(raw)); v != "" {
+				return v
+			}
+		}
+	}
+	return "unknown"
 }
 
 func printJSON(out *os.File, findings []model.Finding) error {

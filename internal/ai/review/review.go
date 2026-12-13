@@ -30,6 +30,18 @@ type Options struct {
 	AnchorTolerance  int // lines a finding may drift and still snap; default 3
 	Concurrency      int // parallel agent tasks; default 4
 	Logf             func(format string, args ...any)
+	// SkipGlobs drops diff sections whose head path matches (config
+	// path_instructions skip). PathNotes appends per-glob instruction
+	// text to matching file blocks in the prompt.
+	SkipGlobs []string
+	PathNotes []PathNote
+}
+
+// PathNote is one glob-scoped instruction appended to matching file
+// blocks in the review prompt.
+type PathNote struct {
+	Glob string
+	Text string
 }
 
 func (o *Options) withDefaults() {
@@ -84,10 +96,14 @@ func Review(ctx context.Context, opts Options) (*Result, error) {
 	var blocks []string
 	totalFiles := 0
 	for _, s := range splitSections(opts.DiffText) {
-		if s.isSkippable() {
+		if s.isSkippable() || matchAny(opts.SkipGlobs, s.path) {
 			continue
 		}
-		blocks = append(blocks, s.render(opts.RepoRoot, opts.MaxFullFileLines))
+		blk := s.render(opts.RepoRoot, opts.MaxFullFileLines)
+		if note := notesFor(opts.PathNotes, s.path); note != "" {
+			blk += "\nPath instructions for this file:\n" + note + "\n"
+		}
+		blocks = append(blocks, blk)
 		totalFiles++
 	}
 	if totalFiles == 0 {
