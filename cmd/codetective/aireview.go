@@ -57,13 +57,23 @@ func runAIReview(ctx context.Context, cfg *config.Config, repoRoot, base, head s
 			fmt.Fprintf(os.Stderr, "  "+format+"\n", args...)
 		}
 	}
+	// path_instructions: skip globs drop matching diff sections;
+	// instruction texts are appended to matching file blocks.
+	var notes []review.PathNote
+	for _, pi := range cfg.PathInstructions {
+		if !pi.Skip && pi.Instruction != "" {
+			notes = append(notes, review.PathNote{Glob: pi.Path, Text: pi.Instruction})
+		}
+	}
 	res, err := review.Review(ctx, review.Options{
-		Client:   client,
-		RepoRoot: repoRoot,
-		DiffText: diffText,
-		DiffMap:  diffMap,
-		Skills:   skills,
-		Logf:     logf,
+		Client:     client,
+		RepoRoot:   repoRoot,
+		DiffText:   diffText,
+		DiffMap:    diffMap,
+		Skills:     skills,
+		Logf:       logf,
+		SkipGlobs:  cfg.SkipGlobs(),
+		PathNotes:  notes,
 	})
 	if err != nil {
 		return nil, err

@@ -117,6 +117,16 @@ func collectFindings(ctx context.Context, cfg *config.Config, o collectOpts) (*s
 			return nil, err // infra error — exit 2
 		}
 		changedFiles = diffMap.Files()
+		// path_instructions skip globs also scope the scanners
+		if len(cfg.SkipGlobs()) > 0 {
+			filtered := changedFiles[:0]
+			for _, f := range changedFiles {
+				if !cfg.PathSkip(f) {
+					filtered = append(filtered, f)
+				}
+			}
+			changedFiles = filtered
+		}
 		if len(changedFiles) == 0 {
 			return &scanResult{EmptyDiff: true, DiffMap: diffMap}, nil
 		}
@@ -163,6 +173,7 @@ func collectFindings(ctx context.Context, cfg *config.Config, o collectOpts) (*s
 
 	merged := model.Dedupe(findings)
 	merged = cfg.FilterPaths(merged)
+	merged = cfg.FilterMinSeverity(merged)
 
 	// diff filter: keep only findings inside the diff
 	if diffMap != nil {
@@ -190,7 +201,13 @@ func collectFindings(ctx context.Context, cfg *config.Config, o collectOpts) (*s
 
 	// AI review agent: diff-aware findings from the llm: config
 	if o.AIReview {
-		aiRes, err := runAIReview(ctx, cfg, o.RepoRoot, o.Base, o.Head, diffMap, o.SkillsSel, o.Verbose)
+		// --skills flag wins; otherwise the review profile picks the
+		// persona set (chill drops style, strict keeps everything).
+		skillsSel := o.SkillsSel
+		if skillsSel == "" {
+			skillsSel = cfg.ProfileSkills()
+		}
+		aiRes, err := runAIReview(ctx, cfg, o.RepoRoot, o.Base, o.Head, diffMap, skillsSel, o.Verbose)
 		if err != nil {
 			return nil, err
 		}

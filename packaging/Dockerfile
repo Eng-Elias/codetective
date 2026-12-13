@@ -3,9 +3,16 @@
 # SHA256-verified from packaging/tools.lock. Trivy's DB downloads on first
 # scan; mount /cache/trivy to reuse it across runs.
 #
+# Air-gapped build:  docker build -f packaging/Dockerfile \
+#     --build-arg TRIVY_AIRGAP=true -t codetective:airgap .
+# bakes the trivy vulnerability DB into the image so scans work with
+# --network none (see docs/AIRGAP.md).
+#
 # Goreleaser builds copy the release binary as ./codetective.
 # Manual: docker build -f packaging/Dockerfile -t codetective .
+ARG TRIVY_AIRGAP=false
 FROM debian:trixie-slim AS scanner-download
+ARG TRIVY_AIRGAP
 
 COPY packaging/tools.lock /tmp/codetective-tools.lock
 
@@ -42,6 +49,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
  && echo "${ZIZMOR_SHA}  zizmor.download" | sha256sum -c - \
  && tar -xzf zizmor.download -C /opt/codetective-scanners zizmor \
  && rm -f opengrep.download trivy.download zizmor.download /tmp/codetective-tools.lock \
+ && mkdir -p /opt/trivy-db/db \
+ && if [ "$TRIVY_AIRGAP" = "true" ]; then \
+      /opt/codetective-scanners/trivy --cache-dir /opt/trivy-db image --download-db-only --no-progress; \
+    fi \
  && /opt/codetective-scanners/opengrep --version \
  && /opt/codetective-scanners/trivy --version \
  && /opt/codetective-scanners/zizmor --version
@@ -58,6 +69,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 COPY --from=scanner-download /opt/codetective-scanners/opengrep /usr/local/bin/opengrep
 COPY --from=scanner-download /opt/codetective-scanners/trivy /usr/local/bin/trivy
 COPY --from=scanner-download /opt/codetective-scanners/zizmor /usr/local/bin/zizmor
+# TRIVY_AIRGAP=true builds ship db/trivy.db + metadata.json under
+# /cache/trivy/db; normal builds get an empty dir (harmless — trivy
+# manages its own cache). chown keeps the cache writable for the
+# codetective user.
+COPY --from=scanner-download /opt/trivy-db/db /cache/trivy/db
+RUN chown -R codetective:codetective /cache/trivy
 
 # Explicit trivy DB cache location — mount a volume here to avoid
 # re-downloading the vulnerability DB on every scan:

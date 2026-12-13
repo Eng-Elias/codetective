@@ -8,6 +8,7 @@ on:
 permissions:
   contents: write
   packages: write
+  id-token: write # cosign keyless (Fulcio) OIDC
 
 jobs:
   release:
@@ -45,10 +46,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a
         with:
           distribution: goreleaser
           version: v2.20.3
-          args: release --clean
+          # Prerelease tags (vX.Y.Z-beta.N etc.) skip the docker pipeline —
+          # otherwise :latest and the moving vX.Y/vX tags would point at a
+          # pre-release image. Binaries/archives/SBOM/signatures still ship.
+          args: release --clean ${{ contains(github.ref_name, '-') && '--skip=docker' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
