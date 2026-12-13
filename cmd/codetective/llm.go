@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Eng-Elias/codetective/internal/ai"
+	"github.com/Eng-Elias/codetective/internal/cienv"
 	"github.com/Eng-Elias/codetective/internal/config"
 )
 
@@ -42,9 +43,12 @@ func llmSettings(l config.LLM) ai.Settings {
 }
 
 // inCI reports whether we are running inside a CI environment where
-// codetective.yaml may come from an untrusted pull request.
+// codetective.yaml may come from an untrusted pull request. Any detected
+// CI system counts — GitLab/Jenkins pipelines run repo-controlled configs
+// just like GitHub Actions, so the guard must not be GitHub-only.
 func inCI() bool {
-	return os.Getenv("GITHUB_ACTIONS") != "" ||
+	return cienv.Detect() != "" ||
+		os.Getenv("GITHUB_ACTIONS") != "" ||
 		os.Getenv("GITHUB_EVENT_NAME") != "" ||
 		os.Getenv("GITHUB_REPOSITORY") != ""
 }

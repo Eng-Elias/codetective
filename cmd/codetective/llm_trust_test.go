@@ -30,23 +30,36 @@ func withEnv(t *testing.T, kv map[string]string) {
 	})
 }
 
+// ciDetectionVars are every env var cienv.Detect()/inCI() consult —
+// cleared so ambient CI markers can't leak into trust tests.
+var ciDetectionVars = []string{
+	"GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_REPOSITORY",
+	"GITLAB_CI", "JENKINS_URL", "JENKINS_HOME", "JOB_NAME",
+	"BUILD_NUMBER", "BUILD_URL", "CI", "CONTINUOUS_INTEGRATION",
+	"BUILD_ID", "CI_BUILD_ID",
+	"CODETECTIVE_LLM_TRUST_REPO_ENDPOINT",
+}
+
 func TestLLMEndpointTrusted_Matrix(t *testing.T) {
-	ciEnv := map[string]string{
-		"GITHUB_ACTIONS": "", "GITHUB_EVENT_NAME": "", "GITHUB_REPOSITORY": "",
-		"CODETECTIVE_LLM_TRUST_REPO_ENDPOINT": "",
+	ciEnv := map[string]string{}
+	for _, k := range ciDetectionVars {
+		ciEnv[k] = ""
 	}
 
 	cases := []struct {
 		name      string
-		ci        bool
-		fileSet   bool // base_url or api_key_env came from yaml
+		ciEnvVars map[string]string // extra env marking a specific CI system
+		fileSet   bool              // base_url or api_key_env came from yaml
 		optIn     bool
 		wantTrust bool
 	}{
-		{"local always trusted", false, true, false, true},
-		{"ci clean config trusted", true, false, false, true},
-		{"ci file endpoint distrusted", true, true, false, false},
-		{"ci file endpoint + opt-in trusted", true, true, true, true},
+		{"local always trusted", nil, true, false, true},
+		{"ci clean config trusted", map[string]string{"GITHUB_ACTIONS": "true"}, false, false, true},
+		{"ci file endpoint distrusted", map[string]string{"GITHUB_ACTIONS": "true"}, true, false, false},
+		{"ci file endpoint + opt-in trusted", map[string]string{"GITHUB_ACTIONS": "true"}, true, true, true},
+		{"gitlab-ci file endpoint distrusted", map[string]string{"GITLAB_CI": "true"}, true, false, false},
+		{"jenkins file endpoint distrusted", map[string]string{"JENKINS_URL": "https://ci.example.com/", "BUILD_URL": "https://ci.example.com/job/1/"}, true, false, false},
+		{"generic ci file endpoint distrusted", map[string]string{"CI": "true"}, true, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,8 +67,8 @@ func TestLLMEndpointTrusted_Matrix(t *testing.T) {
 			for k := range ciEnv {
 				env[k] = ""
 			}
-			if tc.ci {
-				env["GITHUB_ACTIONS"] = "true"
+			for k, v := range tc.ciEnvVars {
+				env[k] = v
 			}
 			if tc.optIn {
 				env["CODETECTIVE_LLM_TRUST_REPO_ENDPOINT"] = "1"

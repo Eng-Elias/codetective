@@ -344,6 +344,12 @@ jobs:
 
 A simpler two-step variant: run `command --event-file` once, capture the JSON, and branch on `action` — `none` exits early, `scan` runs the scan job, `reply` is already posted.
 
+**Persisting `ignore` via `actions/cache`:** `issue_comment` is a low-trust trigger, so GitHub gives the job **read-only cache access by default** (`Cache mode: read` in the job log) — `actions/cache/save` fails with a warning and the ignore marker is silently dropped. To persist ignores, either:
+
+- declare `cache-mode: write` on the job (opts out of the poisoning guard — acceptable here because the handler only appends fingerprint markers and never evals comment text), or
+- use the committed-baseline pattern (`--baseline-ref`) so ignores land in the repo via a normal push/PR, or
+- store ignores in a separate medium (artifact upload, issue labels, etc.).
+
 **Forked PRs:** `issue_comment` on a fork runs with the base repo's token permissions — replies post as the bot account where permitted; where the token is restricted the command still degrades to a reply attempt (`posted:false` + `error` in the JSON) rather than failing the workflow.
 
 ## Troubleshooting
