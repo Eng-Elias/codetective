@@ -1,0 +1,78 @@
+# goreleaser config — multi-OS/arch release binaries.
+# Release process: tag vX.Y.Z, push, workflow runs goreleaser.
+version: 2
+project_name: codetective
+
+builds:
+  - id: codetective
+    main: ./cmd/codetective
+    binary: codetective
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    # bundle the ruleset — binary looks for ./rules next to itself
+    files:
+      - rules/**/*
+      - README.md
+      - LICENSE
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+checksum:
+  name_template: "checksums.txt"
+
+# SBOMs for every archive — SPDX + CycloneDX, generated with syft.
+# One document type per entry (goreleaser limitation).
+sboms:
+  - id: spdx
+    artifacts: archive
+    documents:
+      - spdx-json
+  - id: cyclonedx
+    artifacts: archive
+    documents:
+      - cyclonedx-json
+
+# Keyless cosign signatures (Fulcio/Rekor via GitHub OIDC — needs
+# id-token: write in the release workflow and cosign on PATH).
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sig"
+    args:
+      - sign-blob
+      - "--yes"
+      - "${artifact}"
+      - "--output-signature=${signature}"
+      - "--output-certificate=${artifact}.pem"
+    artifacts: all
+    output: true
+
+release:
+  github:
+    owner: Eng-Elias
+    name: codetective
+  extra_files:
+    - glob: ./install.sh
+
+# Channel automation is intentionally NOT wired here yet — homebrew/scoop
+# need tap/bucket repos and winget needs a PR to microsoft/winget-pkgs.
+# See docs/RELEASE.md "Channels" for the paste-ready blocks and the
+# manual path until those repos exist.
+
+dockers:
+  - image_templates:
+      - "ghcr.io/eng-elias/codetective:{{ .Tag }}"
+      - "ghcr.io/eng-elias/codetective:v{{ .Major }}.{{ .Minor }}"
+      - "ghcr.io/eng-elias/codetective:v{{ .Major }}"
+      - "ghcr.io/eng-elias/codetective:latest"
+    dockerfile: packaging/Dockerfile
+    extra_files:
+      - packaging/tools.lock
+      - rules

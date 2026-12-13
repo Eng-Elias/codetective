@@ -1,0 +1,8 @@
+rules:
+  - id: javascript.security.innerhtml-assign
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: innerHTML assignment with dynamic data — XSS risk, prefer textContent or sanitization
+    metadata:
+      category: security
+    pattern: $E.innerHTML = $X

@@ -1,0 +1,126 @@
+// Production multibranch Jenkinsfile for codetective.
+//
+// Works for BOTH GitHub and GitLab multibranch pipelines with no Jenkins
+// plugin: --publish auto detects the SCM from CI env + the git remote,
+// CHANGE_ID supplies the PR/MR number, GIT_COMMIT the tested head SHA,
+// and BUILD_URL becomes the commit-status link target.
+//
+// Requirements on the Jenkins controller/agent:
+//   - Multibranch Pipeline job (GitHub Branch Source or GitLab Branch Source)
+//   - A "string" credential holding a GitHub token (repo+PR write) or a
+//     GitLab PAT/project access token (api scope) — see SCM_CREDENTIAL_ID
+//   - Docker available to the agent (docker CLI + socket, or rootless)
+//
+// The same file scans PRs/MRs diff-scoped and publishes the sticky
+// comment/note + commit status; branch builds fall back to --full-scan
+// with no publishing.
+pipeline {
+    agent any
+
+    parameters {
+        string(
+            name: 'SCM_CREDENTIAL_ID',
+            defaultValue: 'codetective-scm-token',
+            description: 'Jenkins credential ID (string) with a GitHub token or GitLab PAT/project access token'
+        )
+        string(
+            name: 'CODETECTIVE_IMAGE',
+            defaultValue: 'ghcr.io/eng-elias/codetective:v0.5.0',
+            description: 'codetective container image'
+        )
+        string(
+            name: 'FAIL_ON',
+            defaultValue: 'high',
+            description: 'Severity threshold for exit 1: critical|high|medium|low|info'
+        )
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+    }
+
+    environment {
+        TRIVY_CACHE_DIR = "${WORKSPACE}/.cache/trivy"
+        SCAN_IMAGE = "${params.CODETECTIVE_IMAGE}"
+        FAIL_ON = "${params.FAIL_ON}"
+    }
+
+    stages {
+        // PR/MR builds need the target branch ref and enough history for
+        // the three-dot merge-base diff. CHANGE_TARGET is a BRANCH NAME,
+        // not a SHA — fetch it into refs/heads so `git diff` resolves it.
+        stage('Prepare refs') {
+            when { changeRequest() }
+            steps {
+                script {
+                    // CHANGE_TARGET is a branch name — reject anything
+                    // outside the safe ref charset before shell use.
+                    if (!(env.CHANGE_TARGET ==~ /^[A-Za-z0-9._\/-]+$/)) {
+                        error("unsafe CHANGE_TARGET: ${env.CHANGE_TARGET}")
+                    }
+                    sh '''
+                        git fetch --unshallow 2>/dev/null || true
+                        git fetch origin \
+                            "+refs/heads/${CHANGE_TARGET}:refs/heads/${CHANGE_TARGET}" || true
+                    '''
+                }
+            }
+        }
+
+        stage('codetective PR/MR') {
+            when { changeRequest() }
+            steps {
+                // SCM_TOKEN is bound by Jenkins credentials and masked in
+                // logs. It is exported under BOTH provider env names —
+                // auto-detect picks whichever SCM the remote points at.
+                withCredentials([string(credentialsId: params.SCM_CREDENTIAL_ID, variable: 'SCM_TOKEN')]) {
+                    sh '''
+                        docker run --rm \
+                            -v "$WORKSPACE:/scan" \
+                            -v codetective-trivy-cache:/cache/trivy \
+                            -e CHANGE_ID -e CHANGE_TARGET -e CHANGE_BRANCH \
+                            -e GIT_COMMIT -e GIT_URL -e BUILD_URL \
+                            -e JOB_NAME -e BUILD_NUMBER -e JENKINS_URL \
+                            -e TRIVY_CACHE_DIR=/cache/trivy \
+                            -e GITHUB_TOKEN="$SCM_TOKEN" \
+                            -e GITLAB_TOKEN="$SCM_TOKEN" \
+                            "$SCAN_IMAGE" \
+                            scan /scan \
+                                --fail-on "$FAIL_ON" \
+                                --publish auto \
+                                --check-name codetective \
+                                --sarif-output /scan/codetective.sarif \
+                                --output /scan/codetective-report.md
+                    '''
+                }
+            }
+        }
+
+        // Branch/tag builds: scan and gate only — there is no PR/MR to
+        // publish to, and auto-detection stays silent without CHANGE_ID.
+        stage('codetective branch') {
+            when { not { changeRequest() } }
+            steps {
+                sh '''
+                    docker run --rm \
+                        -v "$WORKSPACE:/scan" \
+                        -v codetective-trivy-cache:/cache/trivy \
+                        -e TRIVY_CACHE_DIR=/cache/trivy \
+                        "$SCAN_IMAGE" \
+                        scan /scan --full-scan --fail-on "$FAIL_ON"
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            archiveArtifacts(
+                artifacts: 'codetective-report.md,codetective.sarif,gl-code-quality-report.json',
+                allowEmptyArchive: true
+            )
+        }
+    }
+}

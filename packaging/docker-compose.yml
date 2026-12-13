@@ -1,0 +1,19 @@
+# Local self-host / evaluation compose file.
+# The engine is a batch scanner, not a daemon — this compose exists to
+# share the trivy DB cache volume across runs and document the shape.
+#
+#   docker compose -f packaging/docker-compose.yml run codetective scan /repo --full-scan
+services:
+  codetective:
+    build:
+      context: ..
+      dockerfile: packaging/Dockerfile
+    volumes:
+      - ${SCAN_REPO:-.}:/repo:ro
+      - trivy-cache:/cache/trivy
+    working_dir: /repo
+    # example: scan with a custom config
+    # command: ["scan", "/repo", "--full-scan"]
+
+volumes:
+  trivy-cache:

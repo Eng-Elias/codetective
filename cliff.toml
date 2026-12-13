@@ -1,0 +1,45 @@
+# git-cliff configuration — conventional-commit driven changelog.
+# Usage: git-cliff --latest --strip header > CHANGELOG.md (prepend), or
+#        git-cliff -o CHANGELOG.md --prepend on release.
+[changelog]
+header = """
+# Changelog
+
+All notable changes to this project are documented here.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/).
+"""
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}
+    ### {{ group | striptags | trim | upper_first }}
+    {% for commit in commits %}
+        - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | upper_first }}\
+            (\
+            {%- for author in commit.authors -%}
+                {{ author.name }}{% if author.username %} (@{{ author.username }}){% endif %}\
+                {%- if not loop.last %}, {% endif -%}
+            {%- endfor -%}\
+            ){% if commit.breaking %} **BREAKING CHANGE**{% endif %}
+            {%- if commit.id %} ({{ commit.id | truncate(length=7, end="") }}){% endif %}
+    {% endfor %}
+{% endfor %}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+split_commits = false
+commit_parsers = [
+  { message = "^feat", group = "Features" },
+  { message = "^fix", group = "Bug Fixes" },
+  { message = "^perf", group = "Performance" },
+  { message = "^refactor", group = "Refactoring" },
+  { message = "^docs", group = "Documentation", skip = true },
+  { message = "^test", group = "Testing", skip = true },
+  { message = "^chore", group = "Miscellaneous", skip = true },
+  { message = "^ci", group = "CI/CD", skip = true },
+  { message = "^build", group = "Build", skip = true },
+  { message = ".*", group = "Other" },
+]
+filter_commits = false

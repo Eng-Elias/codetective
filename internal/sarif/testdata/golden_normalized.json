@@ -1,0 +1,167 @@
+[
+  {
+    "fingerprint": "fpv1:19be4c793f781c5c",
+    "rule_ids": [
+      "opengrep:javascript.security.hardcoded-api-key"
+    ],
+    "severity": "high",
+    "category": "security",
+    "path": "e2e/fixtures/vulnapp/app.js",
+    "line": 1,
+    "message": "hardcoded credential in source — move to env/secret store",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "const apiKey = \"sk-live-abcdef1234567890\";"
+  },
+  {
+    "fingerprint": "fpv1:0514463aea6a702f",
+    "rule_ids": [
+      "opengrep:javascript.security.eval"
+    ],
+    "severity": "high",
+    "category": "security",
+    "path": "e2e/fixtures/vulnapp/app.js",
+    "line": 5,
+    "message": "eval() executes arbitrary code — use JSON.parse or explicit dispatch instead",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "return eval(code);"
+  },
+  {
+    "fingerprint": "fpv1:32eac50cdfe447aa",
+    "rule_ids": [
+      "opengrep:python.security.hardcoded-password"
+    ],
+    "severity": "high",
+    "category": "security",
+    "path": "e2e/fixtures/vulnapp/app.py",
+    "line": 6,
+    "message": "hardcoded credential in source — move to env/secret store",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "password = \"hunter2supersecret\""
+  },
+  {
+    "fingerprint": "fpv1:6b5e5ee308ad365f",
+    "rule_ids": [
+      "opengrep:python.security.subprocess-shell-true"
+    ],
+    "severity": "high",
+    "category": "security",
+    "path": "e2e/fixtures/vulnapp/app.py",
+    "line": 11,
+    "message": "subprocess invoked with shell=True — command injection risk if any part is user-controlled",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "return subprocess.run(cmd, shell=True, capture_output=True)"
+  },
+  {
+    "fingerprint": "fpv1:9c23c7f73567e6ae",
+    "rule_ids": [
+      "opengrep:python.security.pickle-deserialize"
+    ],
+    "severity": "high",
+    "category": "security",
+    "path": "e2e/fixtures/vulnapp/app.py",
+    "line": 16,
+    "message": "pickle.load/loads on untrusted data allows arbitrary code execution",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "return pickle.loads(blob)"
+  },
+  {
+    "fingerprint": "fpv1:844de983560506d1",
+    "rule_ids": [
+      "opengrep:go.security.hardcoded-password"
+    ],
+    "severity": "high",
+    "category": "security",
+    "path": "e2e/fixtures/vulnapp/main.go",
+    "line": 8,
+    "message": "hardcoded credential in source — move to env/secret store",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "var token = \"ghp_hardcoded123456\""
+  },
+  {
+    "fingerprint": "fpv1:3f63df335ee640a7",
+    "rule_ids": [
+      "opengrep:go.security.exec-sh-c"
+    ],
+    "severity": "high",
+    "category": "security",
+    "path": "e2e/fixtures/vulnapp/main.go",
+    "line": 12,
+    "message": "exec.Command with sh -c — command injection risk if any part is user-controlled",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "cmd := exec.Command(\"sh\", \"-c\", userInput)"
+  },
+  {
+    "fingerprint": "fpv1:03bdf0413fa5be57",
+    "rule_ids": [
+      "opengrep:javascript.security.innerhtml-assign"
+    ],
+    "severity": "medium",
+    "category": "security",
+    "path": "e2e/fixtures/vulnapp/app.js",
+    "line": 10,
+    "message": "innerHTML assignment with dynamic data — XSS risk, prefer textContent or sanitization",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "el.innerHTML = userHtml;"
+  },
+  {
+    "fingerprint": "fpv1:aff515a635f00113",
+    "rule_ids": [
+      "opengrep:javascript.performance.json-deep-clone"
+    ],
+    "severity": "medium",
+    "category": "performance",
+    "path": "e2e/fixtures/vulnapp/app.js",
+    "line": 15,
+    "message": "JSON.parse(JSON.stringify()) deep clone is slow — use structuredClone()",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "return JSON.parse(JSON.stringify(state));"
+  },
+  {
+    "fingerprint": "fpv1:e710d74e329f2404",
+    "rule_ids": [
+      "opengrep:python.performance.pandas-iterrows"
+    ],
+    "severity": "medium",
+    "category": "performance",
+    "path": "e2e/fixtures/vulnapp/app.py",
+    "line": 22,
+    "message": "DataFrame.iterrows is slow — prefer vectorized ops or .itertuples()",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "for _, row in df.iterrows():"
+  },
+  {
+    "fingerprint": "fpv1:7ea6e1b0c7a31c4d",
+    "rule_ids": [
+      "opengrep:go.performance.query-in-loop"
+    ],
+    "severity": "medium",
+    "category": "performance",
+    "path": "e2e/fixtures/vulnapp/main.go",
+    "line": 18,
+    "message": "database query inside a loop — N+1 pattern; batch or join instead",
+    "scanners": [
+      "opengrep"
+    ],
+    "snippet": "for _, id := range userIDs {\n\t\trows, _ := db.Query(\"SELECT * FROM orders WHERE user_id = ?\", id)\n\t\trows.Close()\n\t}"
+  }
+]

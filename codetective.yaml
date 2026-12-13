@@ -1,0 +1,31 @@
+# codetective self-scan config — dogfooding.
+version: 1
+
+scanners:
+  disabled: []
+  timeout_sec: 600
+  args:
+    # The root composite action cannot use GitHub's $/subpath self-reference
+    # syntax because bare $/ is invalid; low-severity self-repository noise is
+    # not actionable for this repository layout.
+    zizmor: "--min-severity medium"
+
+thresholds:
+  fail_on: high
+
+paths:
+  include: []
+  exclude:
+    - "e2e/fixtures/**"   # intentionally-vulnerable test fixtures
+    - "**/*_test.go"
+
+report:
+  format: markdown
+  output: ""
+
+diff:
+  context_lines: 0
+
+publish:
+  annotations: true
+  sarif_upload: auto

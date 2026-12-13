@@ -1,0 +1,31 @@
+[
+  {
+    "fingerprint": "fpv1:2120b779e0c35581",
+    "rule_ids": [
+      "trivy:DS-0031"
+    ],
+    "severity": "critical",
+    "category": "iac",
+    "path": "Dockerfile",
+    "line": 4,
+    "message": "secret in ENV",
+    "scanners": [
+      "trivy"
+    ]
+  },
+  {
+    "fingerprint": "fpv1:7ecda7383b8230f5",
+    "rule_ids": [
+      "trivy:github-pat"
+    ],
+    "severity": "critical",
+    "category": "secrets",
+    "path": "secrets.env",
+    "line": 2,
+    "message": "GitHub Personal Access Token",
+    "scanners": [
+      "trivy"
+    ],
+    "snippet": "ghp_…J4kL"
+  }
+]

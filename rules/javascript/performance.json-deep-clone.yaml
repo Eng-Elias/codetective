@@ -1,0 +1,8 @@
+rules:
+  - id: javascript.performance.json-deep-clone
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: JSON.parse(JSON.stringify()) deep clone is slow — use structuredClone()
+    metadata:
+      category: performance
+    pattern: JSON.parse(JSON.stringify($X))
