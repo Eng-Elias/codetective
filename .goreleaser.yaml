@@ -67,8 +67,14 @@ release:
   github:
     owner: Eng-Elias
     name: codetective
+  # auto: prerelease semver tags (vX.Y.Z-*) mark the GitHub release as a
+  # pre-release and never become "Latest"; make_latest stays auto too.
+  prerelease: auto
   extra_files:
     - glob: ./install.sh
+    # cosign leaf certs written next to each signed artifact in dist/ —
+    # required for `cosign verify-blob --certificate` (keyless Fulcio).
+    - glob: dist/*.pem
 
 # Channel automation is intentionally NOT wired here yet — homebrew/scoop
 # need tap/bucket repos and winget needs a PR to microsoft/winget-pkgs.
