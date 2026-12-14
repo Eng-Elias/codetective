@@ -299,13 +299,17 @@ func IgnoredFPs(s *Store) map[string]bool {
 
 // WithoutIgnored drops findings whose fingerprint is marked ignored.
 func WithoutIgnored(findings []model.Finding, s *Store) []model.Finding {
-	ig := IgnoredFPs(s)
-	if len(ig) == 0 {
+	return WithoutFPs(findings, IgnoredFPs(s))
+}
+
+// WithoutFPs drops findings whose fingerprint is in fps.
+func WithoutFPs(findings []model.Finding, fps map[string]bool) []model.Finding {
+	if len(fps) == 0 {
 		return findings
 	}
 	out := make([]model.Finding, 0, len(findings))
 	for _, f := range findings {
-		if !ig[f.Fingerprint] {
+		if !fps[f.Fingerprint] {
 			out = append(out, f)
 		}
 	}
