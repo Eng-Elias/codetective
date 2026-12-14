@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/Eng-Elias/codetective/internal/baseline"
 	"github.com/Eng-Elias/codetective/internal/config"
 	"github.com/Eng-Elias/codetective/internal/diff"
 	"github.com/Eng-Elias/codetective/internal/model"
@@ -25,6 +26,10 @@ type collectOpts struct {
 	APIKeyEnv            string
 	MaxLLMCalls          int
 	MaxLLMTokens         int
+	// IgnoreFPs are baseline ignore markers — matching findings are
+	// dropped before AI triage so they cost no tokens and stay out
+	// of the triage narrative.
+	IgnoreFPs map[string]bool
 }
 
 // scanResult is the findings pipeline output before rendering/publishing.
@@ -221,6 +226,18 @@ func collectFindings(ctx context.Context, cfg *config.Config, o collectOpts) (*s
 			for _, w := range aiRes.Warnings {
 				fmt.Fprintf(os.Stderr, "⚠ %s\n", w)
 			}
+		}
+	}
+
+	// '@codetective ignore' markers: drop matching findings before
+	// triage so ignored issues cost no LLM tokens and never reach
+	// the narrative. main.go re-checks post-triage as a safety net.
+	if len(o.IgnoreFPs) > 0 {
+		if kept := baseline.WithoutFPs(merged, o.IgnoreFPs); len(kept) != len(merged) {
+			if o.Verbose {
+				fmt.Fprintf(os.Stderr, "▸ baseline: %d finding(s) ignored\n", len(merged)-len(kept))
+			}
+			merged = kept
 		}
 	}
 

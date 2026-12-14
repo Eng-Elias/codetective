@@ -276,11 +276,33 @@ func scanCmd() *cobra.Command {
 				}
 			}
 
+			// Baseline store loads before the scan so '@codetective
+			// ignore' markers can suppress findings before AI triage —
+			// ignored issues then cost no tokens and stay out of the
+			// narrative. Deltas/verdict-restore still run post-scan.
+			var blStore *baseline.Store
+			if baselinePath != "" {
+				var err error
+				if baselineRef != "" {
+					blStore, err = baseline.LoadGit(repoRoot, baselineRef, baselinePath)
+				} else {
+					blStore, err = baseline.Load(baselinePath)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			var ignoreFPs map[string]bool
+			if blStore != nil {
+				ignoreFPs = baseline.IgnoredFPs(blStore)
+			}
+
 			res, err := collectFindings(cmd.Context(), cfg, collectOpts{
 				RepoRoot: repoRoot, Base: base, Head: head, ScannerSel: scannerSel,
 				FullScan: fullScan, Verbose: verbose, AIReview: aiReview,
 				SkillsSel: skillsSel, TriageMode: triageMode,
 				APIKeyEnv: apiKeyEnv, MaxLLMCalls: maxLLMCalls, MaxLLMTokens: maxLLMTokens,
+				IgnoreFPs: ignoreFPs,
 			})
 			if err != nil {
 				return err
@@ -299,22 +321,14 @@ func scanCmd() *cobra.Command {
 				scope = "added"
 			}
 
-			// Baseline: load remembered state, restore triage verdicts
-			// this run did not re-decide, and diff new/existing/fixed.
-			// Deltas classify over res.Merged (incl. dropped) so hidden
-			// findings never look "fixed".
-			var blStore *baseline.Store
+			// Baseline: restore triage verdicts this run did not
+			// re-decide, and diff new/existing/fixed. Deltas classify
+			// over res.Merged (incl. dropped) so hidden findings never
+			// look "fixed". The store was loaded pre-scan for the
+			// ignore filter; ignored findings are already gone from
+			// res.Merged, so WithoutIgnored is a safety net here.
 			var delta *baseline.Delta
-			if baselinePath != "" {
-				var err error
-				if baselineRef != "" {
-					blStore, err = baseline.LoadGit(repoRoot, baselineRef, baselinePath)
-				} else {
-					blStore, err = baseline.Load(baselinePath)
-				}
-				if err != nil {
-					return err
-				}
+			if blStore != nil {
 				// '@codetective ignore <fp>' markers hide matching
 				// findings entirely — before verdicts and deltas.
 				if n := len(res.Merged) - len(baseline.WithoutIgnored(res.Merged, blStore)); n > 0 {
